@@ -23,7 +23,7 @@ from nautobot.dcim.models import (
 from nautobot.extras.models import Role, Status
 
 from containerlab_orchestrator.constants import APP_NAME
-from containerlab_orchestrator.mapper import DefaultMapping, map_interfaces, resolve_mapping
+from containerlab_orchestrator.mapper import DefaultMapping, map_interfaces, resolve_mapping, unmapped_devices
 from containerlab_orchestrator.models import InterfaceMapping, NodeMapping
 from containerlab_orchestrator.tests.fixtures import create_interface_mappings, create_node_mappings
 
@@ -259,6 +259,40 @@ class MapperDatabaseTestCase(MapperTestCase):
             str(mapping)
             list(mapping.interface_mappings.all())
         self.assertEqual(mapping, self.arista_mapping)
+
+    def make_device(self, name, device_type, platform=None):
+        """Return a saved device at the site of leaf1."""
+        return Device.objects.create(
+            name=name,
+            device_type=device_type,
+            platform=platform,
+            location=self.device.location,
+            status=self.device.status,
+            role=self.device.role,
+        )
+
+    def test_unmapped_devices_matches_resolve_mapping(self):
+        devices = {
+            "type and platform mapped": (self.arista_mapping.device_type, self.linux_mapping.platform),
+            "platform mapped": (self.unmapped_type, self.linux_mapping.platform),
+            "type mapped": (self.table_type, self.unmapped_platform),
+            "no platform": (self.unmapped_type, None),
+            "nothing mapped": (self.unmapped_type, self.unmapped_platform),
+        }
+        for name, (device_type, platform) in devices.items():
+            self.make_device(name, device_type, platform)
+        resolved = {
+            device.name for device in Device.objects.all() if isinstance(resolve_mapping(device), DefaultMapping)
+        }
+        self.assertEqual(resolved, {"no platform", "nothing mapped"})
+        self.assertEqual({device.name for device in unmapped_devices(Device.objects.all())}, resolved)
+
+    def test_unmapped_devices_checks_the_default_setting_only_for_an_unmapped_device(self):
+        self.make_device("srv1", self.unmapped_type)
+        with default_mapping_setting({"kind": "linux"}):
+            self.assertEqual(list(unmapped_devices(Device.objects.filter(pk=self.device.pk))), [])
+            with self.assertRaises(ImproperlyConfigured):
+                unmapped_devices(Device.objects.all())
 
     def test_resolve_and_map_saved_device_interfaces(self):
         mapping = resolve_mapping(self.device)

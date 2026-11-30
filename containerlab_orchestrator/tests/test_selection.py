@@ -116,6 +116,16 @@ class SelectDevicesTestCase(SelectionTestCase):  # pylint: disable=too-many-ance
         self.assertNotIn(leaf3, self.lab_devices["leaf_group"].members)
         self.assert_selects(self.lab_b, {"leaf1", "leaf2", "leaf3"})
 
+    def test_no_refresh_reads_cached_members_and_writes_nothing(self):
+        leaf1 = self.lab_devices["leaf1"]
+        Device.objects.create(
+            name="leaf3", device_type=leaf1.device_type, location=leaf1.location, status=leaf1.status, role=leaf1.role
+        )
+        with mock.patch.object(DynamicGroup, "update_cached_members") as update_cached_members:
+            names = set(select_devices(self.lab_b, refresh_group=False).values_list("name", flat=True))
+        self.assertEqual(names, {"leaf1", "leaf2"})
+        update_cached_members.assert_not_called()
+
     def test_concurrent_refresh_uses_cached_members(self):
         with mock.patch.object(DynamicGroup, "update_cached_members", side_effect=IntegrityError):
             self.assert_selects(self.lab_b, {"leaf1", "leaf2"})
@@ -130,11 +140,9 @@ class SelectDevicesTestCase(SelectionTestCase):  # pylint: disable=too-many-ance
             self.lab_a, ["You cannot view 2 of the devices that lab lab-a selects."], user=self.user
         )
 
-    def test_user_without_view_permission_gets_empty_selection_error(self):
+    def test_user_without_view_permission_gets_hidden_devices_error(self):
         self.assert_select_messages(
-            self.lab_a,
-            ["The device filter, the Dynamic Group, and the devices of lab lab-a select no device."],
-            user=self.user,
+            self.lab_a, ["You cannot view 3 of the devices that lab lab-a selects."], user=self.user
         )
 
     def test_no_user_applies_no_limit(self):

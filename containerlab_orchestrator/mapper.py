@@ -88,6 +88,20 @@ def resolve_mapping(device):
     return mapping or _default_mapping()
 
 
+def unmapped_devices(devices):
+    """Return the devices of the queryset that `resolve_mapping` gives a DefaultMapping.
+
+    Raises:
+        ImproperlyConfigured: If a device is unmapped and the default_node_mapping setting is not valid.
+    """
+    mapped_types = NodeMapping.objects.filter(device_type__isnull=False).values("device_type")
+    mapped_platforms = NodeMapping.objects.filter(platform__isnull=False).values("platform")
+    unmapped = devices.exclude(device_type__in=mapped_types).exclude(platform__in=mapped_platforms)
+    if unmapped.exists():
+        _default_mapping()
+    return unmapped
+
+
 def _sort_key(interface):
     """Return the key that puts interfaces in natural order, with a device interface before a module interface."""
     return (

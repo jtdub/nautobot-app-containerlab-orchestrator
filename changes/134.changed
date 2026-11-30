@@ -1,0 +1,1 @@
+Changed the Build Lab Topology error for a user who can view no lab device. It now gives the count of the hidden devices.

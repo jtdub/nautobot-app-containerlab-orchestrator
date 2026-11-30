@@ -12,7 +12,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from nautobot_ai_models.tools import register_ai_tool
 
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
-from containerlab_orchestrator.mapper import DefaultMapping, resolve_mapping
+from containerlab_orchestrator.mapper import unmapped_devices
 from containerlab_orchestrator.models import ContainerlabHost, Lab
 from containerlab_orchestrator.selection import select_devices
 
@@ -120,12 +120,12 @@ def clab_list_unmapped_devices(lab_id: str, *, user) -> str:
     if lab is None:
         return NO_LAB_MESSAGE
     try:
-        devices = select_devices(lab, user).select_related("device_type", "platform")
-        unmapped = [device for device in devices if isinstance(resolve_mapping(device), DefaultMapping)]
+        unmapped = unmapped_devices(select_devices(lab, user, refresh_group=False))
     except ValidationError as error:
         return " ".join(error.messages)
     except ImproperlyConfigured as error:
         return str(error)
+    total = unmapped.count()
     shown = [
         {
             "id": str(device.pk),
@@ -133,9 +133,9 @@ def clab_list_unmapped_devices(lab_id: str, *, user) -> str:
             "device_type": device.device_type.model,
             "platform": device.platform.name if device.platform else None,
         }
-        for device in unmapped[:ITEM_LIST_LIMIT]
+        for device in unmapped.select_related("device_type", "platform")[:ITEM_LIST_LIMIT]
     ]
-    return json.dumps({"lab": lab.name, "devices": shown, "count": len(shown), "more": len(unmapped) - len(shown)})
+    return json.dumps({"lab": lab.name, "devices": shown, "count": len(shown), "more": total - len(shown)})
 
 
 @register_ai_tool(writable=False, takes_user=True)
