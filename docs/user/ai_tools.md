@@ -1,8 +1,8 @@
 # AI Tools
 
 The app can give lab tools to the agents of [nautobot-ai-models](https://github.com/jtdub/nautobot-app-ai-models).
-An agent calls a tool to read the labs and the hosts that its user can view. The tools on this page read data only.
-They do not change a lab or a containerlab host.
+An agent calls a tool to read the labs and the hosts that its user can view. An agent can also start a lab Job
+through a Job tool. Deploy, Redeploy, and Destroy change a containerlab host.
 
 The AI integration is off by default. An install of nautobot-ai-models alone gives no lab tools.
 
@@ -49,7 +49,8 @@ The `clab_*` AI Tool records stay in the database. For each record, the **Sync A
 longer registered, and it leaves the record in place.
 
 Disable each `clab_*` record on the AI Tools page. An agent with a binding to an enabled record that is no longer
-registered does not build.
+registered does not build. An agent with a binding to an enabled Job record still starts the lab Job, so also
+disable the five Job records.
 
 ## Sync the tools
 
@@ -72,6 +73,42 @@ Each record has the kind "Registered in code" and Writable False. The nautobot-a
 
 To stop a tool, disable its record. Do not delete it. The next sync writes a deleted record again.
 
+## Job tools
+
+When `enable_ai_integration` is `True`, `nautobot-server migrate` and `nautobot-server post_upgrade` write one AI
+Tool record of the kind "Nautobot Job" for each lab Job. The Sync AI Tools Job does not write these records.
+
+| Record | Job | Writable | Enabled on a new record |
+| --- | --- | --- | --- |
+| `clab_build_lab_topology` | Build Lab Topology | False | The `new_tools_enabled` setting |
+| `clab_inspect_lab` | Inspect Lab | False | The `new_tools_enabled` setting |
+| `clab_deploy_lab` | Deploy Lab | True | False |
+| `clab_redeploy_lab` | Redeploy Lab | True | False |
+| `clab_destroy_lab` | Destroy Lab | True | False |
+
+In this app, a writable tool changes a containerlab host. Build Lab Topology and Inspect Lab change only Nautobot
+data.
+
+To use a Job tool, do these steps:
+
+1. Open **Jobs**, and enable the lab Job. Nautobot installs a Job disabled.
+2. Open the AI Tools list page, and filter on the kind "Nautobot Job".
+3. Enable the record, and bind it to an agent.
+
+The model sends the lab as `{"lab": "<id>"}`, with the `id` that `clab_list_labs` returns. The tool starts the Job
+and does not wait for the result.
+
+A migrate keeps the Enabled and Writable values that you set on a record. If you delete a record, the next migrate
+writes it again with the values of a new record. To stop a Job tool, disable its record. Do not delete it.
+
+### Approval for the writable Job tools
+
+WARNING: An enabled writable Job tool lets an agent change a containerlab host. Keep `clab_deploy_lab`,
+`clab_redeploy_lab`, and `clab_destroy_lab` disabled until the app checks an approval.
+
+These three records need an `AIToolApproval` in nautobot-ai-models. This release of the app does not check the
+approval yet, so the migrate writes the three records disabled.
+
 ## Bind a tool to an agent
 
 1. Open the **AI Agents** list page, and open the agent.
@@ -93,6 +130,9 @@ user cannot view, the tool refuses. It gives the count of those devices and name
 
 `clab_list_host_images` needs the view permission on `containerlab_orchestrator | containerlab host`. For a host that
 does not exist, or that the user cannot view, the tool returns `No host with that name that you can view.`
+
+A Job tool needs the `run` permission on `extras | job` for the Job. The Job must also be enabled. The lab Job then
+checks the access to the lab, the same as when you run the Job yourself.
 
 `clab_list_host_images` calls the clab-api-server of the host from the process that runs the agent. This process can
 be a web server, not only a worker. It needs access to the URL of the host.
