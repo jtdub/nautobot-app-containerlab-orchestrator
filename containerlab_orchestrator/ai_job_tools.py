@@ -43,9 +43,13 @@ def write_job_tools(sender, *, apps=global_apps, **kwargs):  # pylint: disable=u
     """Create the missing AI Tool record of each lab Job, and leave each record that exists unchanged.
 
     A writable record starts disabled. A read-only record starts with the new_tools_enabled setting of nautobot-ai-models.
+    Do nothing when the migration state has no AITool model, as after a rollback of nautobot-ai-models.
     """
     Job = apps.get_model("extras", "Job")  # pylint: disable=invalid-name
-    AITool = apps.get_model(AI_MODELS_APP, "AITool")  # pylint: disable=invalid-name
+    try:
+        AITool = apps.get_model(AI_MODELS_APP, "AITool")  # pylint: disable=invalid-name
+    except LookupError:
+        return
     new_tools_enabled = get_app_settings_or_config(AI_MODELS_APP, NEW_TOOLS_ENABLED)
     for job_class_name, (tool_name, writable) in JOB_TOOLS.items():
         job = Job.objects.filter(module_name=LAB_JOBS_MODULE, job_class_name=job_class_name).first()

@@ -84,6 +84,15 @@ class WriteJobToolsTestCase(TestCase):
                 self.assertIsNotNone(record.last_seen_at)
                 record.validated_save()
 
+    def test_write_job_tools_does_nothing_when_the_state_has_no_ai_tool_model(self):
+        def get_model(app_label, model_name):
+            if app_label == AI_MODELS_APP:
+                raise LookupError(model_name)
+            return Job
+
+        write_job_tools(sender=None, apps=mock.Mock(get_model=mock.Mock(side_effect=get_model)))
+        self.assertEqual(self.records(), {})
+
     def test_deploy_redeploy_and_destroy_records_are_writable(self):
         write_job_tools(sender=None)
         for name, record in self.records().items():
