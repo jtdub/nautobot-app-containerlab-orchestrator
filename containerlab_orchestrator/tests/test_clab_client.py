@@ -407,6 +407,12 @@ class ClabApiClientTestCase(TestCase):  # pylint: disable=too-many-public-method
             self.logged_in_client().list_images()
         self.assertEqual(self.send.call_args.kwargs["timeout"], (10, 42))
 
+    def test_client_read_timeout_applies_to_the_login_and_the_request(self):
+        self.send.side_effect = [login_response(), fake_response(200, [])]
+        with override_settings(PLUGINS_CONFIG={clab_client.APP_NAME: {"request_timeout": 300}}):
+            ClabApiClient(self.host, read_timeout=30).list_images()
+        self.assertEqual([call.kwargs["timeout"] for call in self.send.call_args_list], [(10, 30), (10, 30)])
+
     def test_requests_use_http_proxies_setting(self):
         proxies = {"https": "http://proxy:3128"}
         for setting, expected in ((proxies, proxies), (None, {})):
