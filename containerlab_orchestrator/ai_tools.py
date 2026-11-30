@@ -8,18 +8,37 @@ import json
 import uuid
 
 import yaml
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from nautobot_ai_models.tools import register_ai_tool
 
-from containerlab_orchestrator.models import Lab
+from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
+from containerlab_orchestrator.mapper import DefaultMapping, resolve_mapping
+from containerlab_orchestrator.models import ContainerlabHost, Lab
+from containerlab_orchestrator.selection import select_devices
 
 LAB_LIST_LIMIT = 50
 """The most labs that `clab_list_labs` returns."""
+
+ITEM_LIST_LIMIT = 100
+"""The most devices or images that a list tool returns."""
+
+AI_TOOL_READ_TIMEOUT = 30
+"""Seconds that the login and the request of a host tool wait for a response."""
 
 TEXT_LIMIT = 20000
 """The most characters of topology or inspect text that a tool returns."""
 
 NO_LAB_MESSAGE = "No lab with that ID that you can view."
 """The answer for a lab that does not exist or that the user cannot view. It names no lab."""
+
+NO_HOST_MESSAGE = "No host with that name that you can view."
+"""The answer for a host that does not exist or that the user cannot view. It names no host."""
+
+HOST_TIMEOUT_MESSAGE = f"Host {{host}} did not answer in {AI_TOOL_READ_TIMEOUT} seconds."
+"""The answer for a host that sends no response in time."""
+
+IMAGE_LIST_MESSAGE = "Host {host} returned an image list that the tool cannot read."
+"""The answer for an image list of the host that is not in the expected shape."""
 
 NO_TOPOLOGY_MESSAGE = "Lab {lab} has no topology. Run Build Lab Topology."
 """The answer for a lab with no build."""
@@ -92,3 +111,48 @@ def clab_get_lab_inspect(lab_id: str, *, user) -> str:
         del output["last_inspect"]
         output.update(last_inspect_text=text[:TEXT_LIMIT], truncated=True)
     return json.dumps(output)
+
+
+@register_ai_tool(writable=False, takes_user=True)
+def clab_list_unmapped_devices(lab_id: str, *, user) -> str:
+    """List the devices of one lab that have no node mapping. A deploy makes a default node for each of them. Send the lab ID from clab_list_labs."""
+    lab = _viewable_lab(lab_id, user)
+    if lab is None:
+        return NO_LAB_MESSAGE
+    try:
+        devices = select_devices(lab, user).select_related("device_type", "platform")
+        unmapped = [device for device in devices if isinstance(resolve_mapping(device), DefaultMapping)]
+    except ValidationError as error:
+        return " ".join(error.messages)
+    except ImproperlyConfigured as error:
+        return str(error)
+    shown = [
+        {
+            "id": str(device.pk),
+            "name": device.name,
+            "device_type": device.device_type.model,
+            "platform": device.platform.name if device.platform else None,
+        }
+        for device in unmapped[:ITEM_LIST_LIMIT]
+    ]
+    return json.dumps({"lab": lab.name, "devices": shown, "count": len(shown), "more": len(unmapped) - len(shown)})
+
+
+@register_ai_tool(writable=False, takes_user=True)
+def clab_list_host_images(host: str, *, user) -> str:
+    """List the container images on one containerlab host. Send the host name."""
+    clab_host = ContainerlabHost.objects.restrict(user, "view").filter(name=host).first()
+    if clab_host is None:
+        return NO_HOST_MESSAGE
+    client = ClabApiClient(clab_host, read_timeout=AI_TOOL_READ_TIMEOUT)
+    try:
+        response = client.list_images()
+    except ClabApiError as error:
+        return HOST_TIMEOUT_MESSAGE.format(host=clab_host.name) if error.timed_out else error.message
+    finally:
+        client.close()
+    images = response.get("images") if isinstance(response, dict) else None
+    if not isinstance(images, list):
+        return IMAGE_LIST_MESSAGE.format(host=clab_host.name)
+    shown = images[:ITEM_LIST_LIMIT]
+    return json.dumps({"host": clab_host.name, "images": shown, "count": len(shown), "more": len(images) - len(shown)})

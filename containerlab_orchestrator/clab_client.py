@@ -67,8 +67,14 @@ class ClabApiClient:
     One client for each job. Not thread-safe.
     """
 
-    def __init__(self, host):
-        """Prepare a session that uses the TLS, proxy, and timeout settings of the host and of Nautobot."""
+    def __init__(self, host, read_timeout=None):
+        """Prepare a session that uses the TLS, proxy, and timeout settings of the host and of Nautobot.
+
+        Args:
+            host: The ContainerlabHost to call.
+            read_timeout: Seconds that the login and each request wait for a response. None uses the
+                request_timeout setting.
+        """
         self.host = host
         self.base_url = host.remote_url.rstrip("/")
         self.token = None
@@ -77,7 +83,7 @@ class ClabApiClient:
         self.session.trust_env = False
         self.session.verify = host.verify_ssl
         self.session.proxies = dict(settings.HTTP_PROXIES or {})
-        self.timeout = (CONNECT_TIMEOUT, get_app_settings_or_config(APP_NAME, "request_timeout"))
+        self.timeout = (CONNECT_TIMEOUT, read_timeout or get_app_settings_or_config(APP_NAME, "request_timeout"))
 
     def close(self):
         """Close the HTTP session."""

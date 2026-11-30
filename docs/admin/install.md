@@ -12,8 +12,11 @@ Here you will find detailed instructions on how to **install** and **configure**
 
 ### Access Requirements
 
-- Each Nautobot worker server needs HTTPS or HTTP access to the URL of each containerlab host. The app jobs make all
+- Each Nautobot worker server needs HTTPS or HTTP access to the URL of each containerlab host. The app jobs make
   the calls to the hosts, and the jobs run on the workers.
+- With the [AI integration](../user/ai_tools.md) on, the `clab_list_host_images` AI tool also calls the hosts. The
+  process that runs the agent makes the call. This process can be a web server, so it also needs access to the URL of
+  each host.
 - The app needs no SSH access. It uses only the clab-api-server REST API of each host.
 - The calls use the `HTTP_PROXIES` setting of Nautobot only. The `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`
   environment variables have no effect on them.

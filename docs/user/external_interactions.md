@@ -6,8 +6,10 @@ This page lists the calls that the app makes to other systems, and the APIs that
 
 ### From the App to Other Systems
 
-The app calls the clab-api-server REST API of each containerlab host. It does not use SSH. Only the lab jobs make
-the calls, and Nautobot runs the jobs on the workers. The Build Lab Topology job makes no call.
+The app calls the clab-api-server REST API of each containerlab host. It does not use SSH. The lab jobs make the
+calls, and Nautobot runs the jobs on the workers. The Build Lab Topology job makes no call. The
+[`clab_list_host_images` AI tool](ai_tools.md) also sends `POST /login` and `GET /api/v1/images`, from the process
+that runs the agent.
 
 | Call | Jobs | What it does |
 | --- | --- | --- |

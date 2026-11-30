@@ -3,26 +3,40 @@
 import importlib
 import json
 import unittest
+from unittest import mock
 
+import requests
 import yaml
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 from nautobot.apps.testing import TestCase
+from nautobot.dcim.models import Device, Platform
 from nautobot.extras.models import Status
 
-from containerlab_orchestrator.models import Lab
+from containerlab_orchestrator.constants import APP_NAME
+from containerlab_orchestrator.models import ContainerlabHost, Lab, NodeMapping
 from containerlab_orchestrator.tests.fixtures import (
     create_containerlab_hosts,
     create_lab_devices,
     create_labs,
     grant_permission,
+    patch_secret_variables,
     store_yaml,
 )
+from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
+from containerlab_orchestrator.tests.test_clab_client import fake_response, login_response
 
 AI_MODELS_APP = "nautobot_ai_models"
 """The app label of nautobot-ai-models, an optional extra."""
 
-READ_ONLY_TOOLS = ("clab_list_labs", "clab_get_lab_topology", "clab_get_lab_inspect")
+READ_ONLY_TOOLS = (
+    "clab_list_labs",
+    "clab_get_lab_topology",
+    "clab_get_lab_inspect",
+    "clab_list_unmapped_devices",
+    "clab_list_host_images",
+)
 """The names of the read-only tools that this module registers."""
 
 TOPOLOGY_WITH_CONFIGS = """name: lab-a
@@ -190,3 +204,138 @@ class AIToolsTestCase(TestCase):
         self.assertNotIn("last_inspect", output)
         self.assertTrue(output["truncated"])
         self.assertEqual(output["last_inspect_text"], json.dumps(inspect)[: self.ai_tools.TEXT_LIMIT])
+
+
+@unittest.skipUnless(apps.is_installed(AI_MODELS_APP), "The tools need nautobot-ai-models.")
+class UnmappedDevicesToolTestCase(TestCase):
+    """Call clab_list_unmapped_devices as users with different view permissions."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Import the tools, which exist only with the nautobot-ai-models extra."""
+        super().setUpClass()
+        cls.ai_tools = importlib.import_module("containerlab_orchestrator.ai_tools")
+
+    def setUp(self):
+        """Create lab-a, which selects leaf1, leaf2, and spine1, and map spine1 through its Platform."""
+        super().setUp()
+        self.devices = create_lab_devices()
+        self.lab_a, self.lab_b, _ = create_labs(create_containerlab_hosts(), self.devices)
+        self.alice = get_user_model().objects.get(username="alice")
+        grant_permission(self.alice, Lab, "view", constraints={"owner__username": "alice"})
+        linux = Platform.objects.create(name="linux")
+        NodeMapping.objects.create(platform=linux, kind="linux", image="alpine:latest")
+        Device.objects.filter(pk=self.devices["spine1"].pk).update(platform=linux)
+
+    def test_list_unmapped_devices_returns_devices_with_no_node_mapping(self):
+        grant_permission(self.alice, Device, "view")
+        output = json.loads(self.ai_tools.clab_list_unmapped_devices(str(self.lab_a.pk), user=self.alice))
+        expected = [
+            {"id": str(self.devices[name].pk), "name": name, "device_type": "Lab switch", "platform": None}
+            for name in ("leaf1", "leaf2")
+        ]
+        self.assertEqual(output, {"lab": "lab-a", "devices": expected, "count": 2, "more": 0})
+
+    def test_list_unmapped_devices_caps_the_devices(self):
+        grant_permission(self.alice, Device, "view")
+        with mock.patch.object(self.ai_tools, "ITEM_LIST_LIMIT", 1):
+            output = json.loads(self.ai_tools.clab_list_unmapped_devices(str(self.lab_a.pk), user=self.alice))
+        self.assertEqual([device["name"] for device in output["devices"]], ["leaf1"])
+        self.assertEqual((output["count"], output["more"]), (1, 1))
+
+    def test_list_unmapped_devices_refuses_when_the_lab_selects_hidden_devices(self):
+        grant_permission(self.alice, Device, "view", constraints={"name": "leaf1"})
+        output = self.ai_tools.clab_list_unmapped_devices(str(self.lab_a.pk), user=self.alice)
+        self.assertEqual(output, "You cannot view 2 of the devices that lab lab-a selects.")
+        for hidden in ("leaf2", "spine1"):
+            self.assertNotIn(hidden, output)
+
+    def test_list_unmapped_devices_hides_a_lab_that_the_user_cannot_view(self):
+        grant_permission(self.alice, Device, "view")
+        for lab_id in (str(self.lab_b.pk), "not-a-uuid"):
+            with self.subTest(lab_id=lab_id):
+                self.assertEqual(
+                    self.ai_tools.clab_list_unmapped_devices(lab_id, user=self.alice), self.ai_tools.NO_LAB_MESSAGE
+                )
+
+    def test_list_unmapped_devices_returns_a_mapping_error_as_text(self):
+        grant_permission(self.alice, Device, "view")
+        settings = {**DEFAULT_SETTINGS, "default_node_mapping": {"kind": "linux"}}
+        with override_settings(PLUGINS_CONFIG={APP_NAME: settings}):
+            output = self.ai_tools.clab_list_unmapped_devices(str(self.lab_a.pk), user=self.alice)
+        self.assertEqual(output, "The default_node_mapping setting must be a dict with a kind and an image.")
+
+
+@unittest.skipUnless(apps.is_installed(AI_MODELS_APP), "The tools need nautobot-ai-models.")
+class HostImagesToolTestCase(TestCase):
+    """Call clab_list_host_images against a mocked transport."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Import the tools, which exist only with the nautobot-ai-models extra."""
+        super().setUpClass()
+        cls.ai_tools = importlib.import_module("containerlab_orchestrator.ai_tools")
+
+    def setUp(self):
+        """Create the hosts, a user who views clab01 only, and the patches of the secrets, transport, and close."""
+        super().setUp()
+        self.enterContext(patch_secret_variables())
+        create_containerlab_hosts()
+        self.user = get_user_model().objects.create_user(username="host-viewer")
+        grant_permission(self.user, ContainerlabHost, "view", constraints={"name": "clab01"})
+        self.send = self.enterContext(mock.patch.object(requests.adapters.HTTPAdapter, "send", autospec=True))
+        self.close = self.enterContext(mock.patch.object(requests.Session, "close", autospec=True))
+
+    def test_list_host_images_refuses_a_host_that_the_user_cannot_view(self):
+        for host in ("clab02", "no-such-host"):
+            with self.subTest(host=host):
+                self.assertEqual(
+                    self.ai_tools.clab_list_host_images(host, user=self.user), self.ai_tools.NO_HOST_MESSAGE
+                )
+        self.assertNotIn("clab02", self.ai_tools.NO_HOST_MESSAGE)
+        self.send.assert_not_called()
+
+    def test_list_host_images_returns_the_client_error_as_text(self):
+        cases = {
+            "login failure": (
+                [fake_response(401, {"error": "bad credentials"})],
+                "Host clab01: POST /login returned HTTP 401: bad credentials",
+            ),
+            "list that is not in the expected shape": (
+                [login_response(), fake_response(200, [])],
+                self.ai_tools.IMAGE_LIST_MESSAGE.format(host="clab01"),
+            ),
+        }
+        for case, (responses, expected) in cases.items():
+            with self.subTest(case=case):
+                self.send.side_effect = responses
+                self.close.reset_mock()
+                self.assertEqual(self.ai_tools.clab_list_host_images("clab01", user=self.user), expected)
+                self.close.assert_called_once()
+
+    def test_list_host_images_reports_a_timeout(self):
+        self.send.side_effect = requests.ReadTimeout("read timed out")
+        output = self.ai_tools.clab_list_host_images("clab01", user=self.user)
+        self.assertEqual(output, self.ai_tools.HOST_TIMEOUT_MESSAGE.format(host="clab01"))
+        self.assertEqual(output, "Host clab01 did not answer in 30 seconds.")
+        self.assertEqual(self.send.call_args.kwargs["timeout"], (10, self.ai_tools.AI_TOOL_READ_TIMEOUT))
+        self.close.assert_called_once()
+
+    def test_list_host_images_caps_the_images_and_closes_the_client(self):
+        images = [{"repoTags": [f"image{number:03d}:latest"]} for number in range(self.ai_tools.ITEM_LIST_LIMIT + 3)]
+        self.send.side_effect = [login_response(), fake_response(200, {"images": images})]
+        output = json.loads(self.ai_tools.clab_list_host_images("clab01", user=self.user))
+        self.assertEqual(
+            output,
+            {
+                "host": "clab01",
+                "images": images[: self.ai_tools.ITEM_LIST_LIMIT],
+                "count": self.ai_tools.ITEM_LIST_LIMIT,
+                "more": 3,
+            },
+        )
+        self.assertEqual(
+            [call.kwargs["timeout"] for call in self.send.call_args_list],
+            [(10, self.ai_tools.AI_TOOL_READ_TIMEOUT)] * 2,
+        )
+        self.close.assert_called_once()
