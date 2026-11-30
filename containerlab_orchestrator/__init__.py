@@ -5,6 +5,8 @@ from importlib import metadata
 
 from nautobot.apps import NautobotAppConfig
 
+from containerlab_orchestrator.ai_integration import register_ai_integration
+
 __version__ = metadata.version("nautobot-containerlab-orchestrator")
 
 
@@ -21,12 +23,18 @@ class ContainerlabOrchestratorConfig(NautobotAppConfig):
     required_settings = []
     default_settings = {
         "default_node_mapping": {"kind": "linux", "image": "alpine:latest"},
+        "enable_ai_integration": False,
         "max_lab_devices": 100,
         "request_timeout": 300,
         "stub_node_image": "alpine:latest",
     }
     docs_view_name = "plugins:containerlab_orchestrator:docs"
     searchable_models = ["containerlabhost", "lab"]
+
+    def ready(self):
+        """Load the app, then give the lab tools to nautobot-ai-models if the setting turns them on."""
+        super().ready()
+        register_ai_integration(self)
 
 
 config = ContainerlabOrchestratorConfig  # pylint:disable=invalid-name

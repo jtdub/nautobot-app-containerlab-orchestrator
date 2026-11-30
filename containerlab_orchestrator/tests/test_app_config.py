@@ -22,9 +22,11 @@ DEFAULT_SETTINGS = {
     "max_lab_devices": 100,
     "request_timeout": 300,
     "stub_node_image": "alpine:latest",
+    "enable_ai_integration": False,
 }
 CUSTOM_SETTINGS = {
     "default_node_mapping": {"kind": "nokia_srlinux", "image": "ghcr.io/nokia/srlinux:latest"},
+    "enable_ai_integration": True,
     "max_lab_devices": 20,
     "request_timeout": 60,
     "stub_node_image": "registry.local/alpine:3",
@@ -113,6 +115,7 @@ class AppConfigSchemaTestCase(TestCase):
             "integer stub image": {**DEFAULT_SETTINGS, "stub_node_image": 1},
             "zero device limit": {**DEFAULT_SETTINGS, "max_lab_devices": 0},
             "string device limit": {**DEFAULT_SETTINGS, "max_lab_devices": "100"},
+            "string enable_ai_integration": {**DEFAULT_SETTINGS, "enable_ai_integration": "true"},
             "unknown top-level key": {**DEFAULT_SETTINGS, "request_timeuot": 300},
             "unknown nested key": {
                 **DEFAULT_SETTINGS,

@@ -1,0 +1,98 @@
+# AI Tools
+
+The app can give lab tools to the agents of [nautobot-ai-models](https://github.com/jtdub/nautobot-app-ai-models).
+An agent calls a tool to read the labs that its user can view. The tools on this page read data only. They do not
+change a lab or a containerlab host.
+
+The AI integration is off by default. An install of nautobot-ai-models alone gives no lab tools.
+
+## Install the extra
+
+Install the app with the `ai-models` extra. It installs nautobot-ai-models 1.3.0 or later:
+
+```shell
+pip install "nautobot-containerlab-orchestrator[ai-models]"
+```
+
+Add `"nautobot_ai_models"` to the `PLUGINS` list in `nautobot_config.py`. Then run `nautobot-server post_upgrade`.
+[Install and Configure](../admin/install.md) gives the full steps.
+
+## Turn on the integration
+
+Set `enable_ai_integration` to `True` in the `containerlab_orchestrator` entry of `PLUGINS_CONFIG`:
+
+```python
+PLUGINS_CONFIG = {
+    "containerlab_orchestrator": {
+        "enable_ai_integration": True,
+    }
+}
+```
+
+The default is `False`. Only the value `True` turns on the integration. Write it with no quotes. The text `"True"`
+keeps the integration off.
+
+Restart Nautobot, the workers, and the scheduler. Each process reads the value when it starts.
+
+If `enable_ai_integration` is `True` and `nautobot_ai_models` is not in `PLUGINS`, the app logs this warning and
+registers no tools:
+
+```text
+The enable_ai_integration setting is True, but nautobot_ai_models is not installed. The app registers no AI tools.
+```
+
+## Turn off the integration
+
+Set `enable_ai_integration` to `False`, and restart the services. The app then gives no tools to nautobot-ai-models.
+
+The `clab_*` AI Tool records stay in the database. For each record, the **Sync AI Tools** Job logs that the tool is no
+longer registered, and it leaves the record in place.
+
+Disable each `clab_*` record on the AI Tools page. An agent with a binding to an enabled record that is no longer
+registered does not build.
+
+## Sync the tools
+
+nautobot-ai-models writes an AI Tool record for each tool when its **Sync AI Tools** Job runs.
+
+1. Open **Jobs**, and enable the **Sync AI Tools** Job. Nautobot installs a Job disabled.
+2. Run **Sync AI Tools**.
+3. Open the **AI Tools** list page. Make sure that it shows the records of the table below.
+
+| Record | Arguments | What it returns |
+| --- | --- | --- |
+| `clab_list_labs` | none | The labs that you can view, with the ID, name, status, and host of each lab. |
+| `clab_get_lab_topology` | `lab_id` | The topology YAML of one lab, without the startup config of each node. |
+| `clab_get_lab_inspect` | `lab_id` | The last inspect result of one lab: the node states from the containerlab host. |
+
+Each record has the kind "Registered in code" and Writable False. The nautobot-ai-models setting
+`new_tools_enabled` sets Enabled on a new record.
+
+To stop a tool, disable its record. Do not delete it. The next sync writes a deleted record again.
+
+## Bind a tool to an agent
+
+1. Open the **AI Agents** list page, and open the agent.
+2. Add an AI Agent Tool. Set **AI Tool** to the `clab_*` record.
+3. Save the binding.
+
+The model then reads the name and the description of the tool. The binding can replace both.
+
+## Permissions
+
+Each tool runs as the user of the agent. The tool shows only the labs that the user can view, with the view
+permission on `containerlab_orchestrator | lab`.
+
+For a lab that does not exist, or that the user cannot view, the tool returns `No lab with that ID that you can
+view.` The message names no lab.
+
+## Arguments and limits
+
+- `lab_id` is the `id` that `clab_list_labs` returns. Each tool returns text. A tool does not raise an error to the
+  agent.
+- `clab_list_labs` returns 50 labs at most. The `more` value gives the count of the labs that it did not return.
+- `clab_get_lab_topology` returns 20000 characters of YAML at most. Then `truncated` is `true`.
+- `clab_get_lab_inspect` returns the inspect result as data. If the result is more than 20000 characters, it returns
+  the first 20000 characters as `last_inspect_text`, and `truncated` is `true`.
+- For a lab with no build, `clab_get_lab_topology` tells the agent to run Build Lab Topology. For a lab with no
+  inspect result, `clab_get_lab_inspect` tells the agent to run Inspect Lab.

@@ -22,6 +22,10 @@
             ],
             "additionalProperties": false
         },
+        "enable_ai_integration": {
+            "type": "boolean",
+            "default": false
+        },
         "max_lab_devices": {
             "type": "integer",
             "minimum": 1,
