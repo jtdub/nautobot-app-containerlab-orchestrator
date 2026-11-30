@@ -2495,7 +2495,7 @@ description = "Python library for examining structured data."
 optional = true
 python-versions = "<3.14,>=3.10"
 groups = ["main"]
-markers = "(extra == \"all\" or extra == \"golden-config\") and python_version <= \"3.13\""
+markers = "python_version < \"3.14\" and (extra == \"all\" or extra == \"golden-config\")"
 files = [
     {file = "jdiff-1.0.2-py3-none-any.whl", hash = "sha256:31d2d1f8a8d67ce61f0cf7be9bb9616132bd57e45bf397e6dc45fbaeeb2f9190"},
     {file = "jdiff-1.0.2.tar.gz", hash = "sha256:2261b574b1d0d6d22ca11cb3a5a6f507099bdb5d6d320ca36943832ebc07cdeb"},
@@ -3620,6 +3620,29 @@ mysql = ["mysqlclient (>=2.2.8,<2.3)"]
 napalm = ["napalm (>=4.1.0,<6.0.0)"]
 remote-storage = ["django-storages (>=1.14.6,<1.15)"]
 sso = ["social-auth-core[saml] (>=6.2.0,<6.3)"]
+
+[[package]]
+name = "nautobot-ai-models"
+version = "1.3.0"
+description = "Nautobot app that catalogs LLM providers, LLM models, MCP servers, and MCP tools."
+optional = true
+python-versions = "<3.15,>=3.10"
+groups = ["main"]
+markers = "extra == \"ai-models\" or extra == \"all\""
+files = [
+    {file = "nautobot_ai_models-1.3.0-py3-none-any.whl", hash = "sha256:cae8f4644e36b20e6a98424f3eb31fa822d4a88d083fd1848f8069f18150224e"},
+    {file = "nautobot_ai_models-1.3.0.tar.gz", hash = "sha256:c0d0cd68a8ff0ce7a4b17464fb2a83a8132e90bea629d27f4b7cb80ea66a6171"},
+]
+
+[package.dependencies]
+nautobot = ">=3.1.0,<4.0.0"
+requests = ">=2.31,<3.0"
+
+[package.extras]
+agents = ["langchain (>=1.3.0,<2.0.0)", "langchain-anthropic (>=1.0.0,<2.0.0)", "langchain-mcp-adapters (>=0.3.0,<0.4.0)", "langchain-ollama (>=1.1.0,<2.0.0)", "langchain-openai (>=1.0.0,<2.0.0)", "langgraph (>=1.2.0,<2.0.0)"]
+all = ["httpx2", "langchain (>=1.3.0,<2.0.0)", "langchain-anthropic (>=1.0.0,<2.0.0)", "langchain-mcp-adapters (>=0.3.0,<0.4.0)", "langchain-ollama (>=1.1.0,<2.0.0)", "langchain-openai (>=1.0.0,<2.0.0)", "langgraph (>=1.2.0,<2.0.0)", "mcp (>=2.0.0,<3.0.0)"]
+checkpointer = ["langgraph-checkpoint-postgres (>=3.1.0,<4.0.0)"]
+discovery = ["httpx2", "mcp (>=2.0.0,<3.0.0)"]
 
 [[package]]
 name = "nautobot-capacity-metrics"
@@ -7329,10 +7352,11 @@ multidict = ">=4.0"
 propcache = ">=0.2.1"
 
 [extras]
-all = ["nautobot-golden-config"]
+ai-models = ["nautobot-ai-models"]
+all = ["nautobot-ai-models", "nautobot-golden-config"]
 golden-config = ["nautobot-golden-config"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.15"
-content-hash = "b8007d74e407af8b71722cbf51e478840d371dff95fb71537caac0063cc835b6"
+content-hash = "f493d0093eda931ccea8e4d22cb5167ac153ff174ee91e35acf5bd2a8afbe1e8"
