@@ -1,0 +1,1 @@
+Added the enable_ai_integration setting. Set it to True with nautobot-ai-models installed, and the Sync AI Tools Job finds read-only lab tools.

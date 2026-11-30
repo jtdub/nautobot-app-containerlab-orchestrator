@@ -70,6 +70,7 @@ PLUGINS = ["containerlab_orchestrator"]
 PLUGINS_CONFIG = {
     "containerlab_orchestrator": {
         "default_node_mapping": {"kind": "linux", "image": "alpine:latest"},
+        "enable_ai_integration": False,
         "max_lab_devices": 100,
         "request_timeout": 300,
         "stub_node_image": "alpine:latest",
@@ -82,6 +83,26 @@ list. Golden Config needs the Nornir app:
 
 ```python
 PLUGINS = ["containerlab_orchestrator", "nautobot_plugin_nornir", "nautobot_golden_config"]
+```
+
+To give lab tools to the agents of nautobot-ai-models, install the `ai-models` extra:
+
+```shell
+pip install "nautobot-containerlab-orchestrator[ai-models]"
+```
+
+Add `"nautobot_ai_models"` to the `PLUGINS` list, and set `enable_ai_integration` to `True`. The default is `False`,
+so the app gives no tools until you set it. [AI Tools](../user/ai_tools.md) tells how to sync the tools and bind them
+to an agent.
+
+```python
+PLUGINS = ["containerlab_orchestrator", "nautobot_ai_models"]
+
+PLUGINS_CONFIG = {
+    "containerlab_orchestrator": {
+        "enable_ai_integration": True,
+    }
+}
 ```
 
 Once the Nautobot configuration is updated, run the Post Upgrade command (`nautobot-server post_upgrade`) to run migrations and clear any cache:
@@ -107,6 +128,7 @@ Use these settings to control the app:
 | Key | Example | Default | Description |
 | --- | ------- | ------- | ----------- |
 | `default_node_mapping` | `{"kind": "nokia_srlinux", "image": "ghcr.io/nokia/srlinux:latest"}` | `{"kind": "linux", "image": "alpine:latest"}` | The containerlab node kind and image that the app uses when no NodeMapping matches a device. When you set this value, you must give both `kind` and `image`. |
+| `enable_ai_integration` | `True` | `False` | Set to True to give the lab tools to nautobot-ai-models. The app needs the ai-models extra and nautobot_ai_models in PLUGINS. Restart all Nautobot services after a change. |
 | `max_lab_devices` | `20` | `100` | The largest number of devices that a lab can select. A build of a lab that selects more devices fails. Stub nodes do not count. The value is an integer of 1 or more. |
 | `request_timeout` | `60` | `300` | The timeout in seconds of each call to a clab-api-server host. The value is an integer of 1 or more. A deploy sends this value, up to 7200, as the containerlab timeout, and waits up to that value plus 360 seconds. A destroy also sends this value, up to 7200, as the containerlab timeout, and waits up to that value plus 480 seconds. An inspect waits up to this value. If you set more than 300, raise the time limits of the Deploy Lab, Destroy Lab, Redeploy Lab, Inspect Lab, and Sync Labs jobs. |
 | `stub_node_image` | `"registry.local/alpine:3"` | `"alpine:latest"` | The image of the stub nodes. A stub node is a `linux` node that stands for a device outside the lab, at the far end of a cable. The value must have no space, no `$`, and no `{{`. |
