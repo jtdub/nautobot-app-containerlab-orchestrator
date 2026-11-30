@@ -90,9 +90,7 @@ class AIToolsTestCase(TestCase):
         alice_ids = [lab["id"] for lab in json.loads(registered.callable(user=self.alice))["labs"]]
         admin_ids = [lab["id"] for lab in json.loads(registered.callable(user=self.admin))["labs"]]
         self.assertEqual(alice_ids, [str(self.lab_a.pk)])
-        self.assertEqual(
-            sorted(admin_ids), sorted(str(lab.pk) for lab in (self.lab_a, self.lab_b, self.lab_a_clab02))
-        )
+        self.assertEqual(sorted(admin_ids), sorted(str(lab.pk) for lab in (self.lab_a, self.lab_b, self.lab_a_clab02)))
 
     def test_list_labs_returns_id_name_status_and_host(self):
         self.assertEqual(
