@@ -12,8 +12,10 @@ The lab containers stay on the hosts when you remove the app. Run the
 Do this step only if you use nautobot-ai-models with the app. The Job records of the app stay in the database
 after you remove the app, and an AI Tool record of kind "Nautobot Job" protects its Job from a delete.
 
-1. Remove each AI Agent Tool binding to a `clab_*` record. A binding also protects its AI Tool record.
-2. Open the **AI Tools** list page, and delete each `clab_*` record.
+1. Set `enable_ai_integration` to `False` in the `containerlab_orchestrator` entry of `PLUGINS_CONFIG`.
+2. Restart Nautobot, the workers, and the scheduler. Else the next migrate writes the Job records again.
+3. Remove each AI Agent Tool binding to a `clab_*` record. A binding also protects its AI Tool record.
+4. Open the **AI Tools** list page, and delete each `clab_*` record.
 
 Then you can delete the Jobs of the app.
 

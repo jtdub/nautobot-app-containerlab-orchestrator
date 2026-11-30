@@ -89,6 +89,10 @@ Tool record of the kind "Nautobot Job" for each lab Job. The Sync AI Tools Job d
 In this app, a writable tool changes a containerlab host. Build Lab Topology and Inspect Lab change only Nautobot
 data.
 
+WARNING: An enabled writable Job tool lets an agent change a containerlab host. Keep `clab_deploy_lab`,
+`clab_redeploy_lab`, and `clab_destroy_lab` disabled until the app checks an approval. Refer to
+[Approval for the writable Job tools](#approval-for-the-writable-job-tools).
+
 The app enables its lab Jobs when you install it. To use a Job tool, do these steps:
 
 1. Open the AI Tools list page, and filter on the kind "Nautobot Job".
@@ -101,9 +105,6 @@ A migrate keeps the Enabled and Writable values that you set on a record. If you
 writes it again with the values of a new record. To stop a Job tool, disable its record. Do not delete it.
 
 ### Approval for the writable Job tools
-
-WARNING: An enabled writable Job tool lets an agent change a containerlab host. Keep `clab_deploy_lab`,
-`clab_redeploy_lab`, and `clab_destroy_lab` disabled until the app checks an approval.
 
 These three records need an `AIToolApproval` in nautobot-ai-models. This release of the app does not check the
 approval yet, so the migrate writes the three records disabled.
