@@ -37,6 +37,8 @@ class EnableJobsMigrationTestCase(TestCase):
         self.assertEqual(enabled_job_class_names(), JOB_CLASS_NAMES)
 
     def test_enable_jobs_creates_a_missing_job_record(self):
+        if apps.is_installed("nautobot_ai_models"):
+            apps.get_model("nautobot_ai_models", "AITool").objects.filter(job__module_name=LAB_JOBS_MODULE).delete()
         Job.objects.filter(module_name=LAB_JOBS_MODULE).delete()
 
         enable_jobs(apps, None)

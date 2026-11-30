@@ -1,4 +1,4 @@
-"""Give the lab tools to nautobot-ai-models when the app setting enable_ai_integration is True.
+"""Give the lab tools and the lab Job records to nautobot-ai-models when enable_ai_integration is True.
 
 This module does not import nautobot_ai_models, so the app starts without it.
 """
@@ -7,6 +7,7 @@ import logging
 from importlib import import_module
 
 from django.apps import apps
+from nautobot.apps import nautobot_database_ready
 from nautobot.apps.config import get_app_settings_or_config
 
 from containerlab_orchestrator.constants import APP_NAME
@@ -22,6 +23,9 @@ ENABLE_AI_INTEGRATION = "enable_ai_integration"
 AI_TOOLS_MODULE = "containerlab_orchestrator.ai_tools"
 """The module that registers the read-only lab tools when it is imported."""
 
+AI_JOB_TOOLS_MODULE = "containerlab_orchestrator.ai_job_tools"
+"""The module that writes the AI Tool records of the lab Jobs."""
+
 NOT_INSTALLED_WARNING = (
     "The enable_ai_integration setting is True, but nautobot_ai_models is not installed. "
     "The app registers no AI tools."
@@ -29,10 +33,11 @@ NOT_INSTALLED_WARNING = (
 """The warning for the setting True when nautobot-ai-models is not installed."""
 
 
-def register_ai_integration(app_config):  # pylint: disable=unused-argument
+def register_ai_integration(app_config):
     """Register the lab tools if enable_ai_integration is True and nautobot-ai-models is installed.
 
-    With any other value of the setting, do nothing. With the setting True and no nautobot-ai-models, log a warning.
+    Then connect the handler that writes the lab Job records at each migrate. With any other value of the setting,
+    do nothing. With the setting True and no nautobot-ai-models, log a warning.
     """
     if get_app_settings_or_config(APP_NAME, ENABLE_AI_INTEGRATION) is not True:
         return
@@ -40,3 +45,4 @@ def register_ai_integration(app_config):  # pylint: disable=unused-argument
         logger.warning(NOT_INSTALLED_WARNING)
         return
     import_module(AI_TOOLS_MODULE)
+    nautobot_database_ready.connect(import_module(AI_JOB_TOOLS_MODULE).write_job_tools, sender=app_config)

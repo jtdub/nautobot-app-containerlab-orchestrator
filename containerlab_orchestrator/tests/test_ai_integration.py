@@ -7,7 +7,7 @@ from unittest import mock
 from django.apps import apps
 from django.test import SimpleTestCase, override_settings
 
-from containerlab_orchestrator import ai_integration
+from containerlab_orchestrator import ai_integration, ai_job_tools
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP, NOT_INSTALLED_WARNING, register_ai_integration
 from containerlab_orchestrator.constants import APP_NAME
 from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
@@ -49,9 +49,28 @@ class RegisterAIIntegrationTestCase(SimpleTestCase):
     def test_register_ai_integration_imports_ai_tools_when_the_setting_is_on_and_ai_models_is_installed(self):
         with mock.patch.object(ai_integration.apps, "is_installed", return_value=True) as is_installed:
             with with_setting(True), mock.patch.object(ai_integration, "import_module") as import_module:
-                register_ai_integration(apps.get_app_config(APP_NAME))
+                with mock.patch.object(ai_integration, "nautobot_database_ready"):
+                    register_ai_integration(apps.get_app_config(APP_NAME))
         is_installed.assert_called_once_with(AI_MODELS_APP)
-        import_module.assert_called_once_with("containerlab_orchestrator.ai_tools")
+        self.assertEqual(
+            import_module.call_args_list,
+            [mock.call("containerlab_orchestrator.ai_tools"), mock.call("containerlab_orchestrator.ai_job_tools")],
+        )
+
+    def test_register_ai_integration_connects_the_handler_only_when_the_setting_is_on_and_ai_models_is_installed(self):
+        app_config = apps.get_app_config(APP_NAME)
+        for setting, installed, connected in ((False, True, False), (True, False, False), (True, True, True)):
+            with self.subTest(setting=setting, installed=installed):
+                with (
+                    with_setting(setting),
+                    mock.patch.object(ai_integration.apps, "is_installed", return_value=installed),
+                ):
+                    with mock.patch.object(ai_integration, "nautobot_database_ready") as database_ready:
+                        register_ai_integration(app_config)
+                if connected:
+                    database_ready.connect.assert_called_once_with(ai_job_tools.write_job_tools, sender=app_config)
+                else:
+                    database_ready.connect.assert_not_called()
 
     def test_only_the_ai_modules_import_nautobot_ai_models(self):
         modules = [path for path in APP_DIR.rglob("*.py") if "tests" not in path.relative_to(APP_DIR).parts]
