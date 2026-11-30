@@ -1,7 +1,7 @@
 """Read-only lab tools for nautobot-ai-models agents.
 
-Only `register_ai_integration` imports this module, and only when nautobot-ai-models is installed. Each tool
-returns JSON text or one message. The docstrings are what the model reads.
+Only `register_ai_integration` imports this module: when `enable_ai_integration` is True and nautobot-ai-models is
+installed. Each tool returns JSON text or one message. The docstrings are what the model reads.
 """
 
 import json

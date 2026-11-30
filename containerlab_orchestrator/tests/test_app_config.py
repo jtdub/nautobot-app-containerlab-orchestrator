@@ -19,10 +19,10 @@ from containerlab_orchestrator import ContainerlabOrchestratorConfig
 APP_NAME = "containerlab_orchestrator"
 DEFAULT_SETTINGS = {
     "default_node_mapping": {"kind": "linux", "image": "alpine:latest"},
-    "enable_ai_integration": False,
     "max_lab_devices": 100,
     "request_timeout": 300,
     "stub_node_image": "alpine:latest",
+    "enable_ai_integration": False,
 }
 CUSTOM_SETTINGS = {
     "default_node_mapping": {"kind": "nokia_srlinux", "image": "ghcr.io/nokia/srlinux:latest"},
