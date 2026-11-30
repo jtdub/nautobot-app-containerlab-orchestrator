@@ -5,6 +5,7 @@ import importlib
 from django.apps import apps
 from nautobot.apps.testing import TestCase
 from nautobot.extras.models import Job
+from nautobot_ai_models.models import AITool
 
 from containerlab_orchestrator.jobs import jobs
 from containerlab_orchestrator.sync import LAB_JOBS_MODULE
@@ -37,6 +38,7 @@ class EnableJobsMigrationTestCase(TestCase):
         self.assertEqual(enabled_job_class_names(), JOB_CLASS_NAMES)
 
     def test_enable_jobs_creates_a_missing_job_record(self):
+        AITool.objects.filter(job__module_name=LAB_JOBS_MODULE).delete()
         Job.objects.filter(module_name=LAB_JOBS_MODULE).delete()
 
         enable_jobs(apps, None)

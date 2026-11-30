@@ -89,11 +89,10 @@ Tool record of the kind "Nautobot Job" for each lab Job. The Sync AI Tools Job d
 In this app, a writable tool changes a containerlab host. Build Lab Topology and Inspect Lab change only Nautobot
 data.
 
-To use a Job tool, do these steps:
+The app enables its lab Jobs when you install it. To use a Job tool, do these steps:
 
-1. Open **Jobs**, and enable the lab Job. Nautobot installs a Job disabled.
-2. Open the AI Tools list page, and filter on the kind "Nautobot Job".
-3. Enable the record, and bind it to an agent.
+1. Open the AI Tools list page, and filter on the kind "Nautobot Job".
+2. Enable the record, and bind it to an agent.
 
 The model sends the lab as `{"lab": "<id>"}`, with the `id` that `clab_list_labs` returns. The tool starts the Job
 and does not wait for the result.
@@ -131,7 +130,7 @@ user cannot view, the tool refuses. It gives the count of those devices and name
 `clab_list_host_images` needs the view permission on `containerlab_orchestrator | containerlab host`. For a host that
 does not exist, or that the user cannot view, the tool returns `No host with that name that you can view.`
 
-A Job tool needs the `run` permission on `extras | job` for the Job. The Job must also be enabled. The lab Job then
+A Job tool needs the `run` permission on `extras | job` for the Job. If a person disables the Job, the tool refuses. The lab Job then
 checks the access to the lab, the same as when you run the Job yourself.
 
 `clab_list_host_images` calls the clab-api-server of the host from the process that runs the agent. This process can
