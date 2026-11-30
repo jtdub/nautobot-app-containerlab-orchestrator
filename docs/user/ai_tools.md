@@ -1,8 +1,8 @@
 # AI Tools
 
 The app can give lab tools to the agents of [nautobot-ai-models](https://github.com/jtdub/nautobot-app-ai-models).
-An agent calls a tool to read the labs that its user can view. The tools on this page read data only. They do not
-change a lab or a containerlab host.
+An agent calls a tool to read the labs and the hosts that its user can view. The tools on this page read data only.
+They do not change a lab or a containerlab host.
 
 The AI integration is off by default. An install of nautobot-ai-models alone gives no lab tools.
 
@@ -64,6 +64,8 @@ nautobot-ai-models writes an AI Tool record for each tool when its **Sync AI Too
 | `clab_list_labs` | none | The labs that you can view, with the ID, name, status, and host of each lab. |
 | `clab_get_lab_topology` | `lab_id` | The topology YAML of one lab, without the startup config of each node. |
 | `clab_get_lab_inspect` | `lab_id` | The last inspect result of one lab: the node states from the containerlab host. |
+| `clab_list_unmapped_devices` | `lab_id` | The devices of one lab that have no node mapping. A deploy makes a default node for each of them. |
+| `clab_list_host_images` | `host` | The container images on one containerlab host, as the host gives them. |
 
 Each record has the kind "Registered in code" and Writable False. The nautobot-ai-models setting
 `new_tools_enabled` sets Enabled on a new record.
@@ -86,6 +88,15 @@ permission on `containerlab_orchestrator | lab`.
 For a lab that does not exist, or that the user cannot view, the tool returns `No lab with that ID that you can
 view.` The message names no lab.
 
+`clab_list_unmapped_devices` also needs the view permission on `dcim | device`. If the lab selects devices that the
+user cannot view, the tool refuses. It gives the count of those devices and names none.
+
+`clab_list_host_images` needs the view permission on `containerlab_orchestrator | containerlab host`. For a host that
+does not exist, or that the user cannot view, the tool returns `No host with that name that you can view.`
+
+`clab_list_host_images` calls the clab-api-server of the host from the process that runs the agent. This process can
+be a web server, not only a worker. It needs access to the URL of the host.
+
 ## Arguments and limits
 
 - `lab_id` is the `id` that `clab_list_labs` returns. Each tool returns text. A tool does not raise an error to the
@@ -96,3 +107,12 @@ view.` The message names no lab.
   the first 20000 characters as `last_inspect_text`, and `truncated` is `true`.
 - For a lab with no build, `clab_get_lab_topology` tells the agent to run Build Lab Topology. For a lab with no
   inspect result, `clab_get_lab_inspect` tells the agent to run Inspect Lab.
+- `host` is the host name, the `host` value that `clab_list_labs` returns.
+- `clab_list_unmapped_devices` and `clab_list_host_images` return 100 items at most. The `more` value gives the count
+  of the items that the tool did not return.
+- If the `default_node_mapping` setting is not valid, `clab_list_unmapped_devices` returns the error of the setting.
+- `clab_list_host_images` logs in to the host and then reads the image list. Each call has a 10-second connection
+  timeout and a 30-second read timeout, so the tool waits about 80 seconds at most. The `request_timeout` setting
+  has no effect on this tool.
+- If the host does not answer in time, `clab_list_host_images` returns `Host <host> did not answer in 30 seconds.` For
+  a login failure or another host error, it returns the error message of the host call.

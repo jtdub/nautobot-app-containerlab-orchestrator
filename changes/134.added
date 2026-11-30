@@ -1,1 +1,2 @@
 Added the enable_ai_integration setting. Set it to True with nautobot-ai-models installed, and the Sync AI Tools Job finds read-only lab tools.
+Added AI tools that list the devices of a lab with no node mapping and the images on a containerlab host.
