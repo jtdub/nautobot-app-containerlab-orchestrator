@@ -395,7 +395,7 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
         made = self.planner.MADE_LAB_MESSAGE.format(lab=lab, host=lab.host, subnet=FREE_SUBNET, nodes=2, links=0)
         success = job_result.job_log_entries.get(log_level=LogLevelChoices.LOG_SUCCESS, message=made)
         self.assertEqual(success.log_object, str(lab))
-        self.assertTrue(closed_on)
+        self.assertEqual(len(closed_on), 2)
         self.assertNotIn(threading.get_ident(), closed_on)
 
     def test_job_logs_unmapped_devices_and_stub_nodes_with_counts_and_caps(self):
