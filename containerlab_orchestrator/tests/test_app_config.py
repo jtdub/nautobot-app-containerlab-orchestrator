@@ -24,10 +24,12 @@ DEFAULT_SETTINGS = {
     "request_timeout": 300,
     "stub_node_image": "alpine:latest",
     "enable_ai_integration": False,
+    "extra_show_commands": {},
 }
 CUSTOM_SETTINGS = {
     "default_node_mapping": {"kind": "nokia_srlinux", "image": "ghcr.io/nokia/srlinux:latest"},
     "enable_ai_integration": True,
+    "extra_show_commands": {"ceos": ["show ip route | json"]},
     "max_lab_devices": 20,
     "mgmt_subnet_pool": "10.200.0.0/16",
     "request_timeout": 60,
@@ -52,6 +54,9 @@ class AppConfigTestCase(TestCase):
 
     def test_default_settings_declare_mgmt_subnet_pool(self):
         self.assertEqual(ContainerlabOrchestratorConfig.default_settings["mgmt_subnet_pool"], "172.20.0.0/16")
+
+    def test_default_settings_declare_extra_show_commands(self):
+        self.assertEqual(ContainerlabOrchestratorConfig.default_settings["extra_show_commands"], {})
 
     def test_validate_applies_defaults_to_empty_config(self):
         self.assertEqual(validated_config({}), DEFAULT_SETTINGS)
@@ -122,6 +127,9 @@ class AppConfigSchemaTestCase(TestCase):
             "string device limit": {**DEFAULT_SETTINGS, "max_lab_devices": "100"},
             "string enable_ai_integration": {**DEFAULT_SETTINGS, "enable_ai_integration": "true"},
             "integer mgmt_subnet_pool": {**DEFAULT_SETTINGS, "mgmt_subnet_pool": 1},
+            "list extra_show_commands": {**DEFAULT_SETTINGS, "extra_show_commands": ["show version | json"]},
+            "string commands of a kind": {**DEFAULT_SETTINGS, "extra_show_commands": {"ceos": "show version | json"}},
+            "integer command": {**DEFAULT_SETTINGS, "extra_show_commands": {"ceos": [1]}},
             "unknown top-level key": {**DEFAULT_SETTINGS, "request_timeuot": 300},
             "unknown nested key": {
                 **DEFAULT_SETTINGS,

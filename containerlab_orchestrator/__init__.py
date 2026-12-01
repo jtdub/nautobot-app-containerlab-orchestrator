@@ -24,6 +24,7 @@ class ContainerlabOrchestratorConfig(NautobotAppConfig):
     default_settings = {
         "default_node_mapping": {"kind": "linux", "image": "alpine:latest"},
         "enable_ai_integration": False,
+        "extra_show_commands": {},
         "max_lab_devices": 100,
         "mgmt_subnet_pool": "172.20.0.0/16",
         "request_timeout": 300,
