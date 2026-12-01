@@ -1,2 +1,3 @@
 Added the mgmt_subnet_pool setting and AI tools that find devices, list device groups, and give a free management subnet on a host.
 Added the Plan Lab From Request Job. An AI agent makes a lab from your request and builds its topology, with no deploy.
+Added AI usage records for each Plan Lab From Request run, so AI usage budgets count its model calls.
