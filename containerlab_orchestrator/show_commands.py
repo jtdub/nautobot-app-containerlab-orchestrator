@@ -1,0 +1,96 @@
+"""The show commands that the app may run on a lab node, and the exec helpers.
+
+The exec endpoint of clab-api-server splits the command line with shlex and runs it with no shell. So each kind
+needs a CLI wrapper, and only exact commands of the allow list run. This module imports no AI module.
+"""
+
+import re
+
+from django.core.exceptions import ImproperlyConfigured
+from nautobot.apps.config import get_app_settings_or_config
+
+from containerlab_orchestrator.constants import APP_NAME
+from containerlab_orchestrator.topology import SRL_KINDS
+
+WRAPPERS = {"ceos": ("Cli", "-p", "15", "-c"), **{kind: ("sr_cli",) for kind in sorted(SRL_KINDS)}}
+"""The CLI program and its options that run one show command in a node of each kind."""
+
+KIND_GROUPS = {"ceos": "ceos", **{kind: "srlinux" for kind in sorted(SRL_KINDS)}}
+"""The command list of each kind. The SR Linux kinds share one list."""
+
+DEFAULT_COMMANDS = {
+    "ceos": (
+        "show lldp neighbors | json",
+        "show interfaces status | json",
+        "show ip bgp summary | json",
+        "show ip ospf neighbor | json",
+        "show version | json",
+    ),
+    "srlinux": (
+        "show system lldp neighbor | as json",
+        "show interface brief | as json",
+        "show network-instance default protocols bgp neighbor | as json",
+        "show network-instance default protocols ospf neighbor | as json",
+        "show version | as json",
+    ),
+}
+"""The show commands of each command list that need no setting."""
+
+COMMAND_PATTERN = re.compile(r"^show [A-Za-z0-9 ._/-]+( \| (json|as json))?$")
+"""The form of an allowed command. Only a last `| json` or `| as json` pipe is allowed, so no command writes a file."""
+
+DENY_WORDS = ("config", "secret", "password", "key", "tech-support", "aaa", "history", "file", "flash", "bash")
+"""Words that the lowercase text of an allowed command must not hold."""
+
+SETTING_TYPE_MESSAGE = "extra_show_commands: the value must map each kind to a list of commands."
+"""The error for an extra_show_commands value that is not a mapping of lists of text."""
+
+SETTING_KIND_MESSAGE = "extra_show_commands: kind {kind} has no CLI wrapper. Use ceos, nokia_srlinux, or srl."
+"""The error for an extra_show_commands kind with no wrapper."""
+
+SETTING_COMMAND_MESSAGE = "extra_show_commands: the command {command!r} is not a show command that the app allows."
+"""The error for an extra_show_commands command that does not match COMMAND_PATTERN."""
+
+SETTING_DENIED_MESSAGE = (
+    "extra_show_commands: the command {command!r} can show the config or secrets of the node. "
+    "The app does not allow it."
+)
+"""The error for an extra_show_commands command that holds a word of DENY_WORDS."""
+
+
+def _extra_commands():
+    """Return the extra_show_commands setting as a mapping of each command list to its stripped commands.
+
+    Raises:
+        ImproperlyConfigured: If the setting has a bad shape, a kind with no wrapper, or a command that is not allowed.
+    """
+    setting = get_app_settings_or_config(APP_NAME, "extra_show_commands")
+    if not isinstance(setting, dict):
+        raise ImproperlyConfigured(SETTING_TYPE_MESSAGE)
+    extra = {}
+    for kind, commands in setting.items():
+        if not isinstance(commands, list) or not all(isinstance(command, str) for command in commands):
+            raise ImproperlyConfigured(SETTING_TYPE_MESSAGE)
+        group = KIND_GROUPS.get(kind.lower()) if isinstance(kind, str) else None
+        if group is None:
+            raise ImproperlyConfigured(SETTING_KIND_MESSAGE.format(kind=kind))
+        for command in (command.strip() for command in commands):
+            if not COMMAND_PATTERN.fullmatch(command):
+                raise ImproperlyConfigured(SETTING_COMMAND_MESSAGE.format(command=command))
+            if any(word in command.lower() for word in DENY_WORDS):
+                raise ImproperlyConfigured(SETTING_DENIED_MESSAGE.format(command=command))
+            extra.setdefault(group, []).append(command)
+    return extra
+
+
+def allowed_commands(kind):
+    """Return the exact show commands that may run on a node of the kind, or () for a kind with no wrapper.
+
+    Raises:
+        ImproperlyConfigured: If the extra_show_commands setting is not valid.
+    """
+    extra = _extra_commands()
+    group = KIND_GROUPS.get(kind.lower())
+    if group is None:
+        return ()
+    return tuple(dict.fromkeys((*DEFAULT_COMMANDS[group], *extra.get(group, ()))))
