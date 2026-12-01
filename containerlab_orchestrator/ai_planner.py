@@ -265,14 +265,22 @@ def _code_block(text):
 def _spent_budgets(agent):
     """Return the names of the spent budgets of the agent, its model, and its available fallback models."""
     models = [agent.model, *(binding.model for binding in fallback_models(agent))]
-    spent = {budget.pk: budget for model in models for budget in exceeded_budgets(agent, model)}
-    return sorted(str(budget) for budget in spent.values())
+    return sorted({str(budget) for model in models for budget in exceeded_budgets(agent, model)})
+
+
+def _build_failure(error):
+    """Return the failure text of an agent build error, with the ai-agents install line for a missing package."""
+    missing = error if isinstance(error, ImportError) else error.__cause__
+    if isinstance(missing, ImportError):
+        return MISSING_PACKAGE_MESSAGE.format(error=f"{type(missing).__name__}: {missing}")
+    return str(error)
 
 
 def _save_lab(job, host, plan):
     """Save the accepted plan as a Planned lab of the Job user, under a lock of the host row, and return it.
 
-    If another lab took the planned subnet, the lab gets the next free /24 of the pool.
+    If another lab took the planned subnet, the lab gets the next free /24 of the pool. The lock orders the runs
+    of this Job only. A lab that a person saves does not take it.
 
     Raises:
         ValidationError: If no free subnet fits, the lab is not valid, or the user may not add or build it.
@@ -307,18 +315,15 @@ def _save_lab(job, host, plan):
     return lab
 
 
-def _name_list(names):
-    """Return the first names of the list, joined with a comma."""
-    return ", ".join(names[:REPORT_NAME_LIMIT])
-
-
 def _report(job, lab):
     """Log the count and the names of the devices with no node mapping, and of the stub nodes of the lab."""
     unmapped = unmapped_devices(select_devices(lab, job.user, refresh_group=False)).order_by("name")
-    unmapped_names = list(unmapped.values_list("name", flat=True))
-    job.logger.info(UNMAPPED_MESSAGE.format(count=len(unmapped_names), names=_name_list(unmapped_names)))
-    stub_names = list(lab.lab_nodes.filter(is_stub=True).order_by("node_name").values_list("node_name", flat=True))
-    job.logger.info(STUB_MESSAGE.format(count=len(stub_names), names=_name_list(stub_names)))
+    stubs = lab.lab_nodes.filter(is_stub=True).order_by("node_name")
+    for message, names in (
+        (UNMAPPED_MESSAGE, list(unmapped.values_list("name", flat=True))),
+        (STUB_MESSAGE, list(stubs.values_list("node_name", flat=True))),
+    ):
+        job.logger.info(message.format(count=len(names), names=", ".join(names[:REPORT_NAME_LIMIT])))
 
 
 class PlanLabFromRequest(Job):
@@ -365,12 +370,8 @@ class PlanLabFromRequest(Job):
             _, tool = require_langchain()
             submit = _submit_tool(host, self.user, accepted, tool)
             built = build_agent(agent, extra_tools=[submit], user=self.user)
-        except (ImportError, ImproperlyConfigured) as error:
-            cause = error.__cause__ or error
-            self.fail(MISSING_PACKAGE_MESSAGE.format(error=f"{type(cause).__name__}: {cause}"))
-            return None
-        except AgentBuildError as error:
-            self.fail(str(error))
+        except (AgentBuildError, ImportError, ImproperlyConfigured) as error:
+            self.fail(_build_failure(error))
             return None
         try:
             return built.invoke({"messages": [{"role": "user", "content": lab_request}]}, config=run_config(agent))
@@ -382,9 +383,7 @@ class PlanLabFromRequest(Job):
 
     def _refusal(self, host, agent):
         """Return the reason that the Job must not run the agent for the user, or an empty string."""
-        if not all(
-            self.user.has_perm(f"containerlab_orchestrator.{action}_lab") for action in ("add", "view", "change")
-        ):
+        if not self.user.has_perms([f"containerlab_orchestrator.{action}_lab" for action in ("add", "view", "change")]):
             return LAB_PERMISSION_MESSAGE
         if not (
             ContainerlabHost.objects.restrict(self.user, "view").filter(pk=host.pk).exists()
@@ -407,23 +406,27 @@ class PlanLabFromRequest(Job):
         try:
             lab = _save_lab(self, host, plan)
         except (ValidationError, ImproperlyConfigured) as error:
-            for line in error_lines(error):
-                self.fail(line)
+            self._fail_lines(error)
             return None
         try:
             result = build_lab(lab, self.user)
         except (ValidationError, ImproperlyConfigured) as error:
-            for line in error_lines(error):
-                self.fail(line, extra={"object": lab})
+            self._fail_lines(error, extra={"object": lab})
             return None
+        lab = result.lab
         for warning in result.warnings:
-            self.logger.warning(warning, extra={"object": result.lab})
+            self.logger.warning(warning, extra={"object": lab})
         made = MADE_LAB_MESSAGE.format(
-            lab=result.lab, host=host, subnet=result.lab.mgmt_subnet, nodes=result.node_count, links=result.link_count
+            lab=lab, host=lab.host, subnet=lab.mgmt_subnet, nodes=result.node_count, links=result.link_count
         )
-        self.logger.success(made, extra={"object": result.lab})
-        _report(self, result.lab)
+        self.logger.success(made, extra={"object": lab})
+        _report(self, lab)
         return {"nodes": result.node_count, "links": result.link_count}
+
+    def _fail_lines(self, error, **kwargs):
+        """Fail the Job with one log line for each message of the error."""
+        for line in error_lines(error):
+            self.fail(line, **kwargs)
 
 
 register_jobs(PlanLabFromRequest)
