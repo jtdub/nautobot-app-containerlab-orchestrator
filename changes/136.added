@@ -1,0 +1,1 @@
+Added the extra_show_commands setting, which adds exact show commands for a node kind to the allow list of the exec tools.
