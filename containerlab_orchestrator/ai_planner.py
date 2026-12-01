@@ -4,7 +4,7 @@ import threading
 import uuid
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import close_old_connections
+from django.db import connection
 from nautobot.dcim.models import Device
 from nautobot.extras.models import DynamicGroup
 from nautobot_ai_models.choices import AIToolKindChoices
@@ -167,7 +167,7 @@ def _submit_tool(host, user, accepted, tool):
             values, messages = _checked_plan(host, user, name, mgmt_subnet, device_filter, dynamic_group_id)
         finally:
             if threading.get_ident() != job_thread:
-                close_old_connections()
+                connection.close()
         if values is None:
             accepted.clear()
             return " ".join(messages)

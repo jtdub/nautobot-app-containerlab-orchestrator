@@ -247,17 +247,13 @@ class AIPlannerTestCase(TransactionTestCase):
             self.bind_tool(agent, name, **registered)
         self.assertEqual(self.planner._refused_bindings(agent), [])  # pylint: disable=protected-access
         self.bind_tool(agent, "clab_list_host_images", **registered)
-        self.bind_tool(agent, "other_app_tool", **{**registered, "module": "other_app.ai_tools"})
-        for name, class_name, writable in (
-            ("clab_deploy_lab", "DeployLab", True),
-            ("clab_inspect_lab", "InspectLab", False),
-        ):
-            self.bind_tool(
-                agent, name, kind=self.kinds.JOB, module=LAB_JOBS_MODULE, writable=writable, job=lab_job(class_name)
-            )
+        tools = apps.get_model(AI_MODELS_APP, "AITool").objects
+        tools.filter(name="clab_list_labs").update(module="other_app.ai_tools")
+        tools.filter(name="clab_get_lab_inspect").update(kind=self.kinds.JOB, job=lab_job("InspectLab"))
+        self.bind_tool(agent, "clab_deploy_lab", kind=self.kinds.JOB, module=LAB_JOBS_MODULE, job=lab_job("DeployLab"))
         self.assertEqual(
             self.planner._refused_bindings(agent),  # pylint: disable=protected-access
-            ["clab_deploy_lab", "clab_inspect_lab", "clab_list_host_images", "other_app_tool"],
+            ["clab_deploy_lab", "clab_get_lab_inspect", "clab_list_host_images", "clab_list_labs"],
         )
 
     def test_has_subagents_refuses_an_agent_with_a_subagent(self):
