@@ -367,6 +367,17 @@ class PlanLabFromRequestJobBase(TransactionTestCase):
         self.chat_model_for = chat_model_for
         return job_result
 
+    @staticmethod
+    def worker_connection():
+        """Return a list of the thread IDs that close the connection, and a connection mock that adds to it."""
+        closed_on = []
+
+        def close_worker_connection():
+            closed_on.append(threading.get_ident())
+            connection.close()
+
+        return closed_on, mock.Mock(**{"close.side_effect": close_worker_connection})
+
     def assert_refused(self, job_result, message):
         """Check that the Job failed with the message, made no lab, and called no model."""
         self.assert_failed_with(job_result, message)
@@ -383,13 +394,7 @@ class PlanLabFromRequestJobTestCase(PlanLabFromRequestJobBase):
     """Plan, save, and build a lab with the Job, and refuse the runs that the Job must not do."""
 
     def test_job_makes_a_planned_lab_owned_by_the_user_then_builds_it(self):
-        closed_on = []
-
-        def close_worker_connection():
-            closed_on.append(threading.get_ident())
-            connection.close()
-
-        worker_connection = mock.Mock(**{"close.side_effect": close_worker_connection})
+        closed_on, worker_connection = self.worker_connection()
         fake_model = importlib.import_module("langchain_core.language_models.fake_chat_models").GenericFakeChatModel
         messages = [tool_call("free_mgmt_subnet_on_host", {}), submit_call(mgmt_subnet=FREE_SUBNET), "Done."]
         generate_answer = fake_model._generate  # pylint: disable=protected-access
@@ -699,12 +704,7 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         self.assert_refused(self.run_job(), self.planner.BUDGET_MESSAGE.format(budgets=budget))
 
     def test_usage_recorder_closes_its_connection_off_the_job_thread(self):
-        closed_on = []
-
-        def close_worker_connection():
-            closed_on.append(threading.get_ident())
-            connection.close()
-
+        closed_on, worker_connection = self.worker_connection()
         thread = apps.get_model(AI_MODELS_APP, "AIAgentThread").objects.create(agent=self.agent)
         recorder = self.planner._usage_recorder(thread, self.agent)  # pylint: disable=protected-access
         outputs = importlib.import_module("langchain_core.outputs")
@@ -716,7 +716,7 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
             args=(outputs.LLMResult(generations=[[outputs.ChatGeneration(message=answer)]]),),
             kwargs={"run_id": run_id},
         )
-        with mock.patch.object(self.planner, "connection", mock.Mock(**{"close.side_effect": close_worker_connection})):
+        with mock.patch.object(self.planner, "connection", worker_connection):
             worker.start()
             worker.join()
         self.assertEqual(closed_on, [worker.ident])

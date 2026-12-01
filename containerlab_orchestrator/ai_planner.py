@@ -282,6 +282,11 @@ WRITE_ERROR_MESSAGE = "The Job could not write an AI usage record: {error_type}:
 """The warning for a usage record that the Job could not save. The Job logs it one time for each run."""
 
 
+def _agent_models(agent):
+    """Return the model of the agent, then each available fallback model."""
+    return [agent.model, *(binding.model for binding in fallback_models(agent))]
+
+
 def _usage_recorder(thread, agent):
     """Return a LangChain callback handler that writes one AI Usage Record on the thread for each model call.
 
@@ -290,8 +295,9 @@ def _usage_recorder(thread, agent):
     """
     from langchain_core.callbacks import BaseCallbackHandler  # pylint: disable=import-outside-toplevel
 
-    models_by_name = {binding.model.name: binding.model for binding in fallback_models(agent)}
-    models_by_name[agent.model.name] = agent.model
+    models_by_name = {}
+    for model in _agent_models(agent):
+        models_by_name.setdefault(model.name, model)
     job_thread = threading.get_ident()
 
     class UsageRecorder(BaseCallbackHandler):
@@ -315,8 +321,9 @@ def _usage_recorder(thread, agent):
                 model = agent.model
                 self.warnings.setdefault("model", UNKNOWN_MODEL_MESSAGE.format(model_id=model_id, model=model))
             try:
-                for generation in (each for generations in response.generations for each in generations):
-                    self._record(model, getattr(getattr(generation, "message", None), "usage_metadata", None))
+                for generations in response.generations:
+                    for generation in generations:
+                        self._record(model, generation.message.usage_metadata)
             finally:
                 if threading.get_ident() != job_thread:
                     connection.close()
@@ -331,11 +338,11 @@ def _usage_recorder(thread, agent):
                     thread,
                     agent,
                     model,
-                    input_tokens=usage_metadata.get("input_tokens", 0),
-                    output_tokens=usage_metadata.get("output_tokens", 0),
-                    cached_input_tokens=usage_metadata.get("input_token_details", {}).get("cache_read") or 0,
-                    reasoning_tokens=usage_metadata.get("output_token_details", {}).get("reasoning") or 0,
-                    usage_payload=dict(usage_metadata),
+                    input_tokens=usage_metadata["input_tokens"],
+                    output_tokens=usage_metadata["output_tokens"],
+                    cached_input_tokens=(usage_metadata.get("input_token_details") or {}).get("cache_read") or 0,
+                    reasoning_tokens=(usage_metadata.get("output_token_details") or {}).get("reasoning") or 0,
+                    usage_payload=usage_metadata,
                 )
             except Exception as error:  # pylint: disable=broad-exception-caught
                 self.warnings.setdefault(
@@ -381,8 +388,7 @@ def _budget_refusal(agent, user):
 
     The failure names only the budgets that the user can view, and gives the count of the others.
     """
-    models = [agent.model, *(binding.model for binding in fallback_models(agent))]
-    spent_pks = {budget.pk for model in models for budget in exceeded_budgets(agent, model)}
+    spent_pks = {budget.pk for model in _agent_models(agent) for budget in exceeded_budgets(agent, model)}
     names = sorted(str(budget) for budget in AIUsageBudget.objects.restrict(user, "view").filter(pk__in=spent_pks))
     lines = [BUDGET_MESSAGE.format(budgets=", ".join(names))] if names else []
     if len(spent_pks) > len(names):
