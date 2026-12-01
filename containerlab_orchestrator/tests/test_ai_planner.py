@@ -228,6 +228,15 @@ class AIPlannerTestCase(TransactionTestCase):
         self.submit_plan(accepted=accepted, device_filter={"bogus": ["x"]})
         self.assertIsNone(accepted.values)
 
+    def test_unexpected_check_error_clears_the_accepted_plan(self):
+        accepted = self.planner.AcceptedPlan()
+        self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
+        self.assertIsNotNone(accepted.values)
+        with mock.patch.object(self.planner, "_checked_plan", side_effect=ValueError("NUL byte")):
+            with self.assertRaises(ValueError):
+                self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
+        self.assertIsNone(accepted.values)
+
     @staticmethod
     def create_agent(name):
         """Return a saved AI Agent with a chat model."""

@@ -182,13 +182,13 @@ def _submit_tool(host, user, accepted, tool):
         dynamic_group_id: str | None = None,
     ) -> str:
         """Submit the lab plan when you are sure. Give a lab name, a management subnet from clab_free_mgmt_subnet, and a device filter, a Dynamic Group ID, or both. The answer is Accepted, or the errors to fix. A rejected plan replaces the last accepted plan."""
+        accepted.clear()
         try:
             values, messages = _checked_plan(host, user, name, mgmt_subnet, device_filter, dynamic_group_id)
         finally:
             if threading.get_ident() != job_thread:
                 connection.close()
         if values is None:
-            accepted.clear()
             return " ".join(messages)
         accepted.accept(values)
         return ACCEPTED_MESSAGE.format(name=name, count=values["device_count"], subnet=mgmt_subnet)

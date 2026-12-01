@@ -414,7 +414,7 @@ class LabPlanToolsTestCase(TestCase):
         grant_permission(self.admin, Device, "view")
         grant_permission(self.admin, DynamicGroup, "view")
 
-    def test_find_devices_returns_only_viewable_devices_and_the_hidden_count(self):
+    def test_find_devices_returns_only_viewable_devices_and_no_hidden_count(self):
         output = self.ai_tools.clab_find_devices({"role": ["leaf"]}, user=self.alice)
         leaf1 = {
             "id": str(self.devices["leaf1"].pk),
@@ -424,7 +424,7 @@ class LabPlanToolsTestCase(TestCase):
             "platform": None,
             "device_type": "Lab switch",
         }
-        self.assertEqual(json.loads(output), {"devices": [leaf1], "count": 1, "more": 0, "hidden": 1})
+        self.assertEqual(json.loads(output), {"devices": [leaf1], "count": 1, "more": 0})
         self.assertNotIn("leaf2", output)
 
     def test_find_devices_returns_filter_errors_as_text(self):
@@ -445,7 +445,7 @@ class LabPlanToolsTestCase(TestCase):
         with mock.patch.object(self.ai_tools, "ITEM_LIST_LIMIT", 1):
             output = json.loads(self.ai_tools.clab_find_devices({"role": ["leaf"]}, user=self.admin))
         self.assertEqual([device["name"] for device in output["devices"]], ["leaf1"])
-        self.assertEqual((output["count"], output["more"], output["hidden"]), (1, 1, 0))
+        self.assertEqual(output, {"devices": output["devices"], "count": 1, "more": 1})
 
     def test_list_device_groups_returns_only_viewable_device_groups(self):
         DynamicGroup.objects.create(name="Lab sites", content_type=ContentType.objects.get_for_model(Location))

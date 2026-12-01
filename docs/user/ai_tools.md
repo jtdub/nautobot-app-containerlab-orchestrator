@@ -67,7 +67,7 @@ nautobot-ai-models writes an AI Tool record for each tool when its **Sync AI Too
 | `clab_get_lab_inspect` | `lab_id` | The last inspect result of one lab: the node states from the containerlab host. |
 | `clab_list_unmapped_devices` | `lab_id` | The devices of one lab that have no node mapping. A deploy makes a default node for each of them. |
 | `clab_list_host_images` | `host` | The container images on one containerlab host, as the host gives them. |
-| `clab_find_devices` | `device_filter` | The devices that a device filter selects and that you can view, and the count of the matches that you cannot view. |
+| `clab_find_devices` | `device_filter` | The devices that a device filter selects and that you can view. |
 | `clab_list_device_groups` | none | The Dynamic Groups of devices that you can view, with the ID, name, and description of each group. |
 | `clab_free_mgmt_subnet` | `host` | The first /24 of the `mgmt_subnet_pool` setting that no lab on the host uses. |
 
@@ -135,8 +135,8 @@ user cannot view, the tool refuses. It gives the count of those devices and name
 `containerlab_orchestrator | containerlab host`. For a host that does not exist, or that the user cannot view, each
 tool returns `No host with that name that you can view.`
 
-`clab_find_devices` needs the view permission on `dcim | device`. The `hidden` value gives the count of the matches
-that the user cannot view. The tool names none of them. `clab_list_device_groups` needs the view permission on
+`clab_find_devices` needs the view permission on `dcim | device`. The tool gives no data about the matches that
+the user cannot view, also not their count. `clab_list_device_groups` needs the view permission on
 `extras | dynamic group`.
 
 `clab_free_mgmt_subnet` checks all labs on the host, also the labs that the user cannot view. Its answer names no
