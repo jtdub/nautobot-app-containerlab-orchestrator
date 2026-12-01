@@ -456,13 +456,25 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
             provider=self.agent.model.provider, name="fallback-model"
         )
         apps.get_model(AI_MODELS_APP, "AIAgentFallback").objects.create(agent=self.agent, model=fallback)
-        budgets = apps.get_model(AI_MODELS_APP, "AIUsageBudget").objects
+        budget_model = apps.get_model(AI_MODELS_APP, "AIUsageBudget")
+        budgets = budget_model.objects
+        grant_permission(self.user, budget_model, "view")
         for scope in ({"agent": self.agent}, {"model": self.agent.model}, {"model": fallback}):
             with self.subTest(scope=scope):
                 budgets.all().delete()
                 budget = budgets.create(name="Spent", period="day", token_limit=0, **scope)
                 job_result = self.run_job()
                 self.assert_refused(job_result, self.planner.BUDGET_MESSAGE.format(budgets=budget))
+        budgets.all().delete()
+        budgets.create(name="Visible", period="day", token_limit=0, agent=self.agent)
+        budgets.create(name="Hidden", period="day", token_limit=0, model=fallback)
+        user = job_user("some-budgets")
+        grant_permission(user, budget_model, "view", constraints={"name": "Visible"})
+        expected = [
+            self.planner.BUDGET_MESSAGE.format(budgets="Visible"),
+            self.planner.HIDDEN_BUDGETS_MESSAGE.format(count=1),
+        ]
+        self.assert_refused(self.run_job(user=user), " ".join(expected))
 
     def test_job_reports_a_missing_langchain_with_the_ai_agents_line(self):
         def missing_langchain():

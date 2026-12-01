@@ -11,7 +11,7 @@ from nautobot.apps.jobs import Job, ObjectVar, TextVar, register_jobs
 from nautobot.dcim.models import Device
 from nautobot.extras.models import DynamicGroup
 from nautobot_ai_models.choices import AIToolKindChoices
-from nautobot_ai_models.models import AIAgent
+from nautobot_ai_models.models import AIAgent, AIUsageBudget
 from nautobot_ai_models.services.agents import (
     AgentBuildError,
     build_agent,
@@ -219,7 +219,10 @@ SUBAGENTS_MESSAGE = "Agent {agent} has subagents. This Job runs one agent only."
 """The failure for an agent with a subagent."""
 
 BUDGET_MESSAGE = "These AI usage budgets are spent: {budgets}."
-"""The failure for a spent budget of the agent or of one of its models."""
+"""The failure for a spent budget of the agent or of one of its models that the user can view."""
+
+HIDDEN_BUDGETS_MESSAGE = "Spent AI usage budgets that you cannot view: {count}."
+"""The failure for spent budgets that the user cannot view. It names none of them."""
 
 MISSING_PACKAGE_MESSAGE = "{error}. Install nautobot-containerlab-orchestrator[ai-agents]."
 """The failure for LangChain or a provider client that is not installed."""
@@ -262,10 +265,18 @@ def _code_block(text):
     return f"{fence}\n{text}\n{fence}"
 
 
-def _spent_budgets(agent):
-    """Return the names of the spent budgets of the agent, its model, and its available fallback models."""
+def _budget_refusal(agent, user):
+    """Return the failure for the spent budgets of the agent, its model, and its fallback models, or "".
+
+    The failure names only the budgets that the user can view, and gives the count of the others.
+    """
     models = [agent.model, *(binding.model for binding in fallback_models(agent))]
-    return sorted({str(budget) for model in models for budget in exceeded_budgets(agent, model)})
+    spent_pks = {budget.pk for model in models for budget in exceeded_budgets(agent, model)}
+    names = sorted(str(budget) for budget in AIUsageBudget.objects.restrict(user, "view").filter(pk__in=spent_pks))
+    lines = [BUDGET_MESSAGE.format(budgets=", ".join(names))] if names else []
+    if len(spent_pks) > len(names):
+        lines.append(HIDDEN_BUDGETS_MESSAGE.format(count=len(spent_pks) - len(names)))
+    return " ".join(lines)
 
 
 def _build_failure(error):
@@ -396,10 +407,7 @@ class PlanLabFromRequest(Job):
             return REFUSED_BINDINGS_MESSAGE.format(agent=agent, names=", ".join(refused), allowed=allowed)
         if _has_subagents(agent):
             return SUBAGENTS_MESSAGE.format(agent=agent)
-        spent = _spent_budgets(agent)
-        if spent:
-            return BUDGET_MESSAGE.format(budgets=", ".join(spent))
-        return ""
+        return _budget_refusal(agent, self.user)
 
     def _save_and_build(self, host, plan):
         """Save the plan as a lab, build it, and log the result. Keep the lab when the build fails."""

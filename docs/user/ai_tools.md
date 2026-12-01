@@ -206,7 +206,8 @@ The Job refuses an agent before it calls a model when:
 - The agent binds a tool that is not in the list of step 5, also a Job tool or an MCP tool.
 - The agent has a subagent.
 - An AI usage budget of the agent, of its model, or of a fallback model is spent. The Job checks the budgets one
-  time, before the run, so one run can go past a budget.
+  time, before the run, so one run can go past a budget. The message names only the budgets that you can view,
+  and gives the count of the others.
 
 The Job needs these permissions:
 
