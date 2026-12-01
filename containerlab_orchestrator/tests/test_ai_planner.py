@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import unittest
 import uuid
+from unittest import mock
 
 from django.apps import apps
 from django.conf import settings
@@ -211,6 +212,15 @@ class AIPlannerTestCase(TransactionTestCase):
             },
         )
         self.submit_plan(accepted=accepted, device_filter={"bogus": ["x"]})
+        self.assertIsNone(accepted.values)
+
+    def test_unexpected_check_error_clears_the_accepted_plan(self):
+        accepted = self.planner.AcceptedPlan()
+        self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
+        self.assertIsNotNone(accepted.values)
+        with mock.patch.object(self.planner, "_checked_plan", side_effect=ValueError("NUL byte")):
+            with self.assertRaises(ValueError):
+                self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
         self.assertIsNone(accepted.values)
 
     def create_agent(self, name):
