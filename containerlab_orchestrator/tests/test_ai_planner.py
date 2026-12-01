@@ -35,7 +35,7 @@ from containerlab_orchestrator.selection import (
     MATCH_ALL_GROUP_MESSAGE,
     NOT_DEVICE_GROUP_MESSAGE,
 )
-from containerlab_orchestrator.subnets import NO_FREE_SUBNET_MESSAGE
+from containerlab_orchestrator.subnets import NO_FREE_SUBNET_MESSAGE, POOL_SETTING_MESSAGE
 from containerlab_orchestrator.sync import LAB_JOBS_MODULE
 from containerlab_orchestrator.tests import test_jobs
 from containerlab_orchestrator.tests.fixtures import (
@@ -241,6 +241,22 @@ class AIPlannerTestCase(TransactionTestCase):
             },
         )
         self.submit_plan(accepted=accepted, device_filter={"bogus": ["x"]})
+        self.assertIsNone(accepted.values)
+
+    def test_submit_lab_plan_names_the_free_subnet_tool_of_the_job(self):
+        tool = self.planner._submit_tool(  # pylint: disable=protected-access
+            self.hosts[0], self.user, self.planner.AcceptedPlan(), self.tool
+        )
+        self.assertIn("a management subnet from free_mgmt_subnet_on_host", tool.description)
+        self.assertNotIn("clab_free_mgmt_subnet", tool.description)
+
+    def test_unexpected_check_error_clears_the_accepted_plan(self):
+        accepted = self.planner.AcceptedPlan()
+        self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
+        self.assertIsNotNone(accepted.values)
+        with mock.patch.object(self.planner, "_checked_plan", side_effect=ValueError("NUL byte")):
+            with self.assertRaises(ValueError):
+                self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
         self.assertIsNone(accepted.values)
 
     @staticmethod
@@ -550,6 +566,46 @@ class PlanLabFromRequestJobTestCase(PlanLabFromRequestJobBase):
             with self.subTest(message=message), mock.patch.object(self.planner, "build_agent", **patch):
                 self.assert_failed_with(self.run_job(), message)
 
+    def test_job_fails_and_says_a_plan_was_accepted_when_the_run_then_reaches_the_limit(self):
+        type(self.agent).objects.filter(pk=self.agent.pk).update(max_iterations=4)
+        free_subnet = tool_call("free_mgmt_subnet_on_host", {})
+        job_result = self.run_job([submit_call(), free_subnet, free_subnet, free_subnet, "Done."])
+        reason = self.planner.CALL_LIMIT_MESSAGE.format(max_iterations=4)
+        self.assert_failed_with(
+            job_result, self.planner.PLAN_NOT_FINISHED_MESSAGE.format(name="lab-new", reason=reason)
+        )
+        failures = test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_FAILURE)
+        self.assertNotIn(self.planner.ITERATION_LIMIT_MESSAGE.format(max_iterations=4), failures)
+
+    def test_free_subnet_tool_answers_a_full_pool_and_a_bad_pool_setting(self):
+        fake_model = importlib.import_module("langchain_core.language_models.fake_chat_models").GenericFakeChatModel
+        generate_answer = fake_model._generate  # pylint: disable=protected-access
+        closed_on = []
+
+        def close_worker_connection():
+            closed_on.append(threading.get_ident())
+            connection.close()
+
+        worker_connection = mock.Mock(**{"close.side_effect": close_worker_connection})
+        for pool, tool_answer in (
+            ("172.20.21.0/24", NO_FREE_SUBNET_MESSAGE.format(pool="172.20.21.0/24", host=self.hosts[0])),
+            ("172.20.21.0/28", POOL_SETTING_MESSAGE),
+        ):
+            closed_on.clear()
+            plugins_config = {**settings.PLUGINS_CONFIG, APP_NAME: {**DEFAULT_SETTINGS, "mgmt_subnet_pool": pool}}
+            with (
+                self.subTest(pool=pool),
+                override_settings(PLUGINS_CONFIG=plugins_config),
+                mock.patch.object(self.planner, "connection", worker_connection),
+                mock.patch.object(fake_model, "_generate", autospec=True, side_effect=generate_answer) as generate,
+            ):
+                job_result = self.run_job([tool_call("free_mgmt_subnet_on_host", {}), "No subnet."])
+                self.assertEqual(generate.call_args_list[1].args[1][-1].content, tool_answer)
+                answer = "```\nNo subnet.\n```"
+                self.assert_failed_with(job_result, self.planner.NO_PLAN_MESSAGE.format(answer=answer))
+                self.assertEqual(len(closed_on), 1)
+                self.assertNotIn(threading.get_ident(), closed_on)
+
     def test_job_takes_the_next_free_subnet_when_the_planned_one_is_now_in_use(self):
         checked_plan = self.planner._checked_plan  # pylint: disable=protected-access
         planned_status = Status.objects.get_for_model(Lab).get(name=LabStatusChoices.PLANNED)
@@ -679,6 +735,16 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
                 self.assertEqual(thread.status, self.statuses.FAILED)
                 self.assertGreaterEqual(thread.finished_at, thread.started_at)
                 thread.delete()
+
+    def test_thread_status_is_failed_when_the_run_fails_after_an_accepted_plan(self):
+        type(self.agent).objects.filter(pk=self.agent.pk).update(max_iterations=4)
+        free_subnet = tool_call("free_mgmt_subnet_on_host", {})
+        job_result = self.run_job([submit_call(), free_subnet, free_subnet, free_subnet, "Done."])
+        reason = self.planner.CALL_LIMIT_MESSAGE.format(max_iterations=4)
+        self.assert_failed_with(
+            job_result, self.planner.PLAN_NOT_FINISHED_MESSAGE.format(name="lab-new", reason=reason)
+        )
+        self.assertEqual(self.threads.get().status, self.statuses.FAILED)
 
     def test_a_usage_record_write_error_does_not_stop_the_run(self):
         with mock.patch(f"{AI_MODELS_APP}.services.usage.record", side_effect=ValueError("database down")):

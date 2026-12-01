@@ -183,14 +183,14 @@ def _submit_tool(host, user, accepted, tool):
         device_filter: dict | None = None,
         dynamic_group_id: str | None = None,
     ) -> str:
-        """Submit the lab plan when you are sure. Give a lab name, a management subnet from clab_free_mgmt_subnet, and a device filter, a Dynamic Group ID, or both. The answer is Accepted, or the errors to fix. A rejected plan replaces the last accepted plan."""
+        """Submit the lab plan when you are sure. Give a lab name, a management subnet from free_mgmt_subnet_on_host, and a device filter, a Dynamic Group ID, or both. The answer is Accepted, or the errors to fix. A rejected plan replaces the last accepted plan."""
+        accepted.clear()
         try:
             values, messages = _checked_plan(host, user, name, mgmt_subnet, device_filter, dynamic_group_id)
         finally:
             if threading.get_ident() != job_thread:
                 connection.close()
         if values is None:
-            accepted.clear()
             return " ".join(messages)
         accepted.accept(values)
         return ACCEPTED_MESSAGE.format(name=name, count=values["device_count"], subnet=mgmt_subnet)
@@ -241,6 +241,14 @@ ITERATION_LIMIT_MESSAGE = (
     "Make the request more exact, or raise Max iterations on the agent."
 )
 """The failure for an agent run that reached the max_iterations value of the agent."""
+
+CALL_LIMIT_MESSAGE = "The agent reached its limit of {max_iterations} model calls."
+"""The reason in PLAN_NOT_FINISHED_MESSAGE for an agent run that reached the max_iterations value of the agent."""
+
+PLAN_NOT_FINISHED_MESSAGE = (
+    "The agent accepted lab plan {name}, but the run did not finish. {reason} The Job made no lab. Run the Job again."
+)
+"""The failure for an agent run that failed after submit_lab_plan accepted a plan."""
 
 FIRST_MESSAGE = "The lab is for containerlab host {host}. The request:\n\n{request}"
 """The first message to the agent. It names the host of the Job, because the request may not name it."""
@@ -502,9 +510,9 @@ class PlanLabFromRequest(Job):
         except (AgentBuildError, ImportError, ImproperlyConfigured) as error:
             self.fail(_build_failure(error))
             return None
-        return self._invoke(built, agent, FIRST_MESSAGE.format(host=host, request=lab_request))
+        return self._invoke(built, agent, FIRST_MESSAGE.format(host=host, request=lab_request), accepted)
 
-    def _invoke(self, built, agent, first_message):
+    def _invoke(self, built, agent, first_message, accepted):
         """Run the built agent on the first message, and return its final state, or None.
 
         The run writes one AI Agent Thread, which ends completed or failed, and one AI Usage Record for each model call.
@@ -519,16 +527,21 @@ class PlanLabFromRequest(Job):
             thread.status = AIAgentThreadStatusChoices.COMPLETED
             return answer
         except SoftTimeLimitExceeded:
-            self.fail(TIME_LIMIT_MESSAGE)
+            reason = no_plan_reason = TIME_LIMIT_MESSAGE
         except RecursionError:
-            self.fail(ITERATION_LIMIT_MESSAGE.format(max_iterations=agent.max_iterations))
+            reason = CALL_LIMIT_MESSAGE.format(max_iterations=agent.max_iterations)
+            no_plan_reason = ITERATION_LIMIT_MESSAGE.format(max_iterations=agent.max_iterations)
         except Exception as error:  # pylint: disable=broad-exception-caught
-            self.fail(RUN_FAILED_MESSAGE.format(error_type=type(error).__name__, error=error))
+            reason = no_plan_reason = RUN_FAILED_MESSAGE.format(error_type=type(error).__name__, error=error)
         finally:
             thread.finished_at = timezone.now()
             thread.validated_save()
             for warning in recorder.warnings.values():
                 self.logger.warning(warning)
+        plan = accepted.values
+        self.fail(
+            no_plan_reason if plan is None else PLAN_NOT_FINISHED_MESSAGE.format(name=plan["name"], reason=reason)
+        )
         return None
 
     def _refusal(self, host, agent):
