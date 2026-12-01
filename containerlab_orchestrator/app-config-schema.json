@@ -31,6 +31,10 @@
             "minimum": 1,
             "default": 100
         },
+        "mgmt_subnet_pool": {
+            "type": "string",
+            "default": "172.20.0.0/16"
+        },
         "request_timeout": {
             "type": "integer",
             "minimum": 1,
