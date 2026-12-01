@@ -1,7 +1,4 @@
-"""Check the lab plan that an AI agent submits, before the Plan Lab From Request Job writes it.
-
-The module imports LangChain only inside functions, so that the app starts with nautobot-ai-models and no LangChain.
-"""
+"""Check the lab plan that an AI agent submits, before the Plan Lab From Request Job writes it. Import no LangChain."""
 
 import threading
 import uuid
@@ -115,14 +112,6 @@ def _viewable_group(dynamic_group_id, user):
     return group
 
 
-def _check_subnet(host, mgmt_subnet):
-    """Reject a subnet that is not valid, or that overlaps a lab on the host."""
-    validate_ipv4_network(mgmt_subnet)
-    count = overlapping_lab_count(host, mgmt_subnet)
-    if count:
-        raise ValidationError(OVERLAP_MESSAGE.format(subnet=mgmt_subnet, count=count, host=host))
-
-
 def _checked_plan(host, user, lab_name, mgmt_subnet, device_filter, dynamic_group_id):  # pylint: disable=too-many-arguments
     """Return the values of a valid plan and no messages, or None and the messages. Write nothing.
 
@@ -131,15 +120,17 @@ def _checked_plan(host, user, lab_name, mgmt_subnet, device_filter, dynamic_grou
     try:
         if not device_filter and not dynamic_group_id:
             raise ValidationError(NO_SOURCE_MESSAGE)
-        group = None if not dynamic_group_id else _viewable_group(dynamic_group_id, user)
-        _check_subnet(host, mgmt_subnet)
-        lab = Lab(
-            host=host, name=lab_name, mgmt_subnet=mgmt_subnet, device_filter=device_filter or {}, dynamic_group=group
-        )
+        device_filter = device_filter or {}
+        group = _viewable_group(dynamic_group_id, user) if dynamic_group_id else None
+        validate_ipv4_network(mgmt_subnet)
+        overlap_count = overlapping_lab_count(host, mgmt_subnet)
+        if overlap_count:
+            raise ValidationError(OVERLAP_MESSAGE.format(subnet=mgmt_subnet, count=overlap_count, host=host))
+        lab = Lab(host=host, name=lab_name, mgmt_subnet=mgmt_subnet, device_filter=device_filter, dynamic_group=group)
         lab.set_create_defaults(user)
         lab.full_clean()
         devices = list(
-            selected_devices(device_filter or {}, group, Device.objects.none(), lab_name, user, refresh_group=False)
+            selected_devices(device_filter, group, Device.objects.none(), lab_name, user, refresh_group=False)
         )
         _check_device_count(lab_name, devices, _device_limit())
         room = subnet_node_room(mgmt_subnet)
@@ -150,7 +141,7 @@ def _checked_plan(host, user, lab_name, mgmt_subnet, device_filter, dynamic_grou
     values = {
         "name": lab_name,
         "mgmt_subnet": mgmt_subnet,
-        "device_filter": device_filter or {},
+        "device_filter": device_filter,
         "dynamic_group": group,
         "device_count": len(devices),
     }

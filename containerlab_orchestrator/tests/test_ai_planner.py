@@ -14,7 +14,7 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from nautobot.apps.testing import TransactionTestCase
 from nautobot.dcim.models import Device, Location
-from nautobot.extras.models import DynamicGroup, ExternalIntegration, Job, ObjectChange
+from nautobot.extras.models import DynamicGroup, ExternalIntegration, ObjectChange
 
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.build import TOO_MANY_DEVICES_MESSAGE
@@ -34,22 +34,13 @@ from containerlab_orchestrator.tests.fixtures import (
     create_labs,
     grant_permission,
 )
+from containerlab_orchestrator.tests.test_ai_job_tools import lab_job
 from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
 from containerlab_orchestrator.validators import CIDR_MESSAGE
 
 AI_PLANNER_MODULE = "containerlab_orchestrator.ai_planner"
-AI_TOOLS_MODULE = "containerlab_orchestrator.ai_tools"
 NEW_SUBNET = "172.20.30.0/24"
 """A subnet that no lab on clab01 uses."""
-
-WRITE_STATEMENTS = ("INSERT", "UPDATE", "DELETE")
-
-
-def with_app_setting(**values):
-    """Return an override of the app settings with the values set."""
-    return override_settings(
-        PLUGINS_CONFIG={**settings.PLUGINS_CONFIG, APP_NAME: {**DEFAULT_SETTINGS, **values}},
-    )
 
 
 def scripted_chat_model(messages):
@@ -71,11 +62,7 @@ def scripted_chat_model(messages):
     "The planner needs the ai-agents extra.",
 )
 class AIPlannerTestCase(TransactionTestCase):
-    """Submit lab plans and check the bindings of agents.
-
-    The agent runs each tool on a thread of its own, with a database connection of its own, so the tests commit
-    their data.
-    """
+    """Submit lab plans and check agent bindings. The agent runs tools on other threads, so the tests commit data."""
 
     @classmethod
     def setUpClass(cls):
@@ -180,7 +167,9 @@ class AIPlannerTestCase(TransactionTestCase):
 
     def test_submit_lab_plan_refuses_more_devices_than_the_limit_and_the_room(self):
         all_roles = {"role": ["leaf", "spine"]}
-        with with_app_setting(max_lab_devices=2):
+        with override_settings(
+            PLUGINS_CONFIG={**settings.PLUGINS_CONFIG, APP_NAME: {**DEFAULT_SETTINGS, "max_lab_devices": 2}}
+        ):
             self.assertEqual(
                 self.submit_plan(device_filter=all_roles),
                 TOO_MANY_DEVICES_MESSAGE.format(lab="lab-new", count=3, limit=2),
@@ -197,7 +186,11 @@ class AIPlannerTestCase(TransactionTestCase):
         with CaptureQueriesContext(connection) as queries:
             answer = self.submit_plan(device_filter={"role": ["leaf"]}, dynamic_group_id=str(group.pk))
         self.assertEqual(answer, f"Accepted: lab lab-new, 3 devices, subnet {NEW_SUBNET}.")
-        writes = [query["sql"] for query in queries if query["sql"].lstrip().upper().startswith(WRITE_STATEMENTS)]
+        writes = [
+            query["sql"]
+            for query in queries
+            if query["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+        ]
         self.assertEqual(writes, [])
         self.assertEqual((Lab.objects.count(), ObjectChange.objects.count()), (lab_count, change_count))
 
@@ -244,7 +237,12 @@ class AIPlannerTestCase(TransactionTestCase):
 
     def test_refused_bindings_names_each_binding_that_is_not_on_the_allow_list(self):
         agent = self.create_agent("Lab planner")
-        registered = {"kind": self.kinds.REGISTERED, "module": AI_TOOLS_MODULE, "writable": False, "job": None}
+        registered = {
+            "kind": self.kinds.REGISTERED,
+            "module": self.planner.ai_tools.__name__,
+            "writable": False,
+            "job": None,
+        }
         for name in self.planner.PLANNER_TOOLS:
             self.bind_tool(agent, name, **registered)
         self.assertEqual(self.planner._refused_bindings(agent), [])  # pylint: disable=protected-access
@@ -254,8 +252,9 @@ class AIPlannerTestCase(TransactionTestCase):
             ("clab_deploy_lab", "DeployLab", True),
             ("clab_inspect_lab", "InspectLab", False),
         ):
-            job = Job.objects.get(module_name=LAB_JOBS_MODULE, job_class_name=class_name)
-            self.bind_tool(agent, name, kind=self.kinds.JOB, module=LAB_JOBS_MODULE, writable=writable, job=job)
+            self.bind_tool(
+                agent, name, kind=self.kinds.JOB, module=LAB_JOBS_MODULE, writable=writable, job=lab_job(class_name)
+            )
         self.assertEqual(
             self.planner._refused_bindings(agent),  # pylint: disable=protected-access
             ["clab_deploy_lab", "clab_inspect_lab", "clab_list_host_images", "other_app_tool"],
@@ -266,8 +265,3 @@ class AIPlannerTestCase(TransactionTestCase):
         self.assertFalse(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
         apps.get_model(AI_MODELS_APP, "AIAgentSubagent").objects.create(parent=supervisor, subagent=specialist)
         self.assertTrue(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
-
-    def test_scripted_chat_model_binds_tools_and_answers_in_order(self):
-        model = scripted_chat_model(["first", "second"])
-        self.assertIs(model.bind_tools([]), model)
-        self.assertEqual([model.invoke("hi").text, model.invoke("hi").text], ["first", "second"])
