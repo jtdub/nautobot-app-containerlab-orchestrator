@@ -52,6 +52,8 @@ from containerlab_orchestrator.validators import CIDR_MESSAGE
 
 NEW_SUBNET = "172.20.30.0/24"
 """A subnet that no lab on clab01 uses."""
+FREE_SUBNET = "172.20.0.0/24"
+"""The first /24 of the default pool that no lab on clab01 uses."""
 HOST_TABLE = ContainerlabHost._meta.db_table
 """The table that the Job locks before it saves the lab."""
 
@@ -283,8 +285,13 @@ class AIPlannerTestCase(TransactionTestCase):
 def submit_call(**arguments):
     """Return an AI message that calls submit_lab_plan for a leaf lab, with the arguments changed."""
     plan = {"name": "lab-new", "mgmt_subnet": NEW_SUBNET, "device_filter": {"role": ["leaf"]}, **arguments}
+    return tool_call("submit_lab_plan", plan)
+
+
+def tool_call(name, arguments):
+    """Return an AI message that calls the tool of the name with the arguments."""
     message_class = importlib.import_module("langchain_core.messages").AIMessage
-    return message_class("", tool_calls=[{"name": "submit_lab_plan", "args": plan, "id": "call-1"}])
+    return message_class("", tool_calls=[{"name": name, "args": arguments, "id": f"call-{name}"}])
 
 
 def job_user(username, skip=(), add_constraints=None, change_constraints=None):
@@ -365,17 +372,27 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
             connection.close()
 
         worker_connection = mock.Mock(**{"close.side_effect": close_worker_connection})
+        fake_model = importlib.import_module("langchain_core.language_models.fake_chat_models").GenericFakeChatModel
+        messages = [tool_call("free_mgmt_subnet_on_host", {}), submit_call(mgmt_subnet=FREE_SUBNET), "Done."]
+        generate_answer = fake_model._generate  # pylint: disable=protected-access
         with (
             mock.patch.object(self.planner, "build_lab", wraps=build_lab) as build,
             mock.patch.object(self.planner, "connection", worker_connection),
+            mock.patch.object(self.planner, "free_mgmt_subnet", wraps=self.planner.free_mgmt_subnet) as free_subnet,
+            mock.patch.object(fake_model, "_generate", autospec=True, side_effect=generate_answer) as generate,
         ):
-            job_result = self.run_job()
+            job_result = self.run_job(messages)
         self.assertJobResultStatus(job_result)
+        free_subnet.assert_called_once_with(self.hosts[0])
+        first_message = generate.call_args_list[0].args[1][-1].content
+        self.assertEqual(first_message, self.planner.FIRST_MESSAGE.format(host="clab01", request="Two leaf switches."))
         self.assertEqual(build.call_args.args[0].status.name, LabStatusChoices.PLANNED)
         lab = Lab.objects.get(name="lab-new")
-        self.assertEqual((lab.owner, lab.status.name, lab.mgmt_subnet), (self.user, LabStatusChoices.BUILT, NEW_SUBNET))
+        self.assertEqual(
+            (lab.owner, lab.status.name, lab.mgmt_subnet), (self.user, LabStatusChoices.BUILT, FREE_SUBNET)
+        )
         self.assertEqual(set(lab.lab_nodes.values_list("node_name", flat=True)), {"leaf1", "leaf2"})
-        made = self.planner.MADE_LAB_MESSAGE.format(lab=lab, host=lab.host, subnet=NEW_SUBNET, nodes=2, links=0)
+        made = self.planner.MADE_LAB_MESSAGE.format(lab=lab, host=lab.host, subnet=FREE_SUBNET, nodes=2, links=0)
         success = job_result.job_log_entries.get(log_level=LogLevelChoices.LOG_SUCCESS, message=made)
         self.assertEqual(success.log_object, str(lab))
         self.assertTrue(closed_on)
@@ -491,6 +508,7 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
         self.assertFalse(any("nautobot-ai-models[agents]" in line for line in failures))
 
     def test_job_reports_an_agent_build_error_a_model_error_and_the_soft_time_limit(self):
+        recursion_error = importlib.import_module("langgraph.errors").GraphRecursionError
         for patch, message in (
             ({"side_effect": self.planner.AgentBuildError("The agent is disabled.")}, "The agent is disabled."),
             (
@@ -500,6 +518,10 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
             (
                 {"return_value": mock.Mock(**{"invoke.side_effect": SoftTimeLimitExceeded()})},
                 self.planner.TIME_LIMIT_MESSAGE,
+            ),
+            (
+                {"return_value": mock.Mock(**{"invoke.side_effect": recursion_error("Recursion limit reached.")})},
+                self.planner.ITERATION_LIMIT_MESSAGE.format(max_iterations=self.agent.max_iterations),
             ),
         ):
             with self.subTest(message=message), mock.patch.object(self.planner, "build_agent", **patch):
@@ -522,15 +544,15 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
             self.assertJobResultStatus(job_result)
             host_locks = [query for query in queries if "FOR UPDATE" in query["sql"] and HOST_TABLE in query["sql"]]
             self.assertEqual(len(host_locks), 1)
-            self.assertEqual(Lab.objects.get(name="lab-new").mgmt_subnet, "172.20.0.0/24")
+            self.assertEqual(Lab.objects.get(name="lab-new").mgmt_subnet, FREE_SUBNET)
             self.assertIn(
-                self.planner.SUBNET_CHANGED_MESSAGE.format(old=NEW_SUBNET, new="172.20.0.0/24"),
+                self.planner.SUBNET_CHANGED_MESSAGE.format(old=NEW_SUBNET, new=FREE_SUBNET),
                 test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_INFO),
             )
             Lab.objects.filter(name__in=["lab-new", "lab-taken"]).delete()
             with mock.patch.object(self.planner, "subnet_node_room", side_effect=[253, 1]):
                 job_result = self.run_job()
-            room = self.planner.ROOM_MESSAGE.format(subnet="172.20.0.0/24", room=1, count=2)
+            room = self.planner.ROOM_MESSAGE.format(subnet=FREE_SUBNET, room=1, count=2)
             self.assert_failed_with(job_result, room)
             Lab.objects.filter(name="lab-taken").delete()
             with override_settings(

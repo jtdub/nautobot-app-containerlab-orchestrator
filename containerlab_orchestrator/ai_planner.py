@@ -1,5 +1,6 @@
 """The Plan Lab From Request Job, in which an AI agent plans a lab and the Job code writes it. Import no LangChain."""
 
+import json
 import re
 import threading
 import uuid
@@ -233,6 +234,15 @@ RUN_FAILED_MESSAGE = "The agent run failed: {error_type}: {error}."
 TIME_LIMIT_MESSAGE = f"The agent did not finish in {SOFT_TIME_LIMIT} seconds."
 """The failure for an agent run that reached the soft time limit."""
 
+ITERATION_LIMIT_MESSAGE = (
+    "The agent reached its limit of {max_iterations} model calls and made no lab plan. "
+    "Make the request more exact, or raise Max iterations on the agent."
+)
+"""The failure for an agent run that reached the max_iterations value of the agent."""
+
+FIRST_MESSAGE = "The lab is for containerlab host {host}. The request:\n\n{request}"
+"""The first message to the agent. It names the host of the Job, because the request may not name it."""
+
 LAST_ANSWER_MESSAGE = "The last answer of the agent:\n\n{answer}"
 """The log line with the last answer of the agent, in a code block."""
 
@@ -256,6 +266,30 @@ UNMAPPED_MESSAGE = "Devices with no node mapping, which get the default node: {c
 
 STUB_MESSAGE = "Stub nodes: {count}. {names}"
 """The report line of the stub nodes."""
+
+
+def _free_subnet_tool(host, tool):
+    """Return the free_mgmt_subnet_on_host tool of one run, bound to the host of the Job.
+
+    The agent can run the tool on a thread of its own. There, the tool closes its database connection when it ends.
+    """
+    job_thread = threading.get_ident()
+
+    @tool
+    def free_mgmt_subnet_on_host() -> str:
+        """Return a free /24 management subnet on the containerlab host of this lab. No other lab on the host uses it."""
+        try:
+            subnet = free_mgmt_subnet(host)
+            if subnet is None:
+                return NO_FREE_SUBNET_MESSAGE.format(pool=subnet_pool(), host=host)
+            return json.dumps({"host": host.name, "mgmt_subnet": subnet})
+        except ImproperlyConfigured as error:
+            return str(error)
+        finally:
+            if threading.get_ident() != job_thread:
+                connection.close()
+
+    return free_mgmt_subnet_on_host
 
 
 def _code_block(text):
@@ -376,18 +410,22 @@ class PlanLabFromRequest(Job):
         return self._save_and_build(host, plan)
 
     def _run_agent(self, lab_request, host, agent, accepted):
-        """Build the agent with submit_lab_plan, run it on the request, and return its final state, or None."""
+        """Build the agent with the two tools of the run, run it on the request, and return its final state, or None."""
         try:
             _, tool = require_langchain()
             submit = _submit_tool(host, self.user, accepted, tool)
-            built = build_agent(agent, extra_tools=[submit], user=self.user)
+            free_subnet = _free_subnet_tool(host, tool)
+            built = build_agent(agent, extra_tools=[submit, free_subnet], user=self.user)
         except (AgentBuildError, ImportError, ImproperlyConfigured) as error:
             self.fail(_build_failure(error))
             return None
         try:
-            return built.invoke({"messages": [{"role": "user", "content": lab_request}]}, config=run_config(agent))
+            first_message = FIRST_MESSAGE.format(host=host, request=lab_request)
+            return built.invoke({"messages": [{"role": "user", "content": first_message}]}, config=run_config(agent))
         except SoftTimeLimitExceeded:
             self.fail(TIME_LIMIT_MESSAGE)
+        except RecursionError:
+            self.fail(ITERATION_LIMIT_MESSAGE.format(max_iterations=agent.max_iterations))
         except Exception as error:  # pylint: disable=broad-exception-caught
             self.fail(RUN_FAILED_MESSAGE.format(error_type=type(error).__name__, error=error))
         return None
