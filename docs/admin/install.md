@@ -153,7 +153,8 @@ These rules apply to the `extra_show_commands` setting:
 - Each command starts with `show `. It holds only letters, digits, spaces, `.`, `_`, `/`, and `-`.
 - A command can end with `| json` or `| as json`. No other pipe is allowed.
 - A command must not hold one of these words: `config`, `secret`, `password`, `key`, `tech-support`, `aaa`,
-  `history`, `file`, `flash`, or `bash`.
+  `history`, `file`, `flash`, or `bash`. The app also refuses this text inside a longer word. For example, it
+  refuses `show qos profile`, because `profile` holds `file`.
 - A command must not hold a word that is a short form of `running-config`, `startup-config`, `tech-support`,
   `configuration`, `configure`, or `community`. For example, the app refuses `show run` and `show tech`.
 - The app removes the spaces at the start and at the end of each command.
