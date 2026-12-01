@@ -99,6 +99,13 @@ Add `"nautobot_ai_models"` to the `PLUGINS` list, and set `enable_ai_integration
 so the app gives no tools until you set it. [AI Tools](../user/ai_tools.md) tells how to sync the tools and bind them
 to an agent.
 
+To run the Plan Lab From Request Job, install the `ai-agents` extra in its place. It also installs LangChain and the
+provider clients:
+
+```shell
+pip install "nautobot-containerlab-orchestrator[ai-agents]"
+```
+
 ```python
 PLUGINS = ["containerlab_orchestrator", "nautobot_ai_models"]
 

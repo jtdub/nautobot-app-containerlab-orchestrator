@@ -2,32 +2,42 @@
 
 import importlib
 import importlib.util
+import threading
 import unittest
 import uuid
 from unittest import mock
 
+from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from nautobot.apps.testing import TransactionTestCase
+from nautobot.apps.choices import JobResultStatusChoices, LogLevelChoices
+from nautobot.apps.testing import TransactionTestCase, create_job_result_and_run_job
 from nautobot.dcim.models import Device, Location
-from nautobot.extras.models import DynamicGroup, ExternalIntegration, ObjectChange
+from nautobot.extras.models import DynamicGroup, ExternalIntegration, JobResult, ObjectChange, Status
+from nautobot.extras.registry import registry
 
-from containerlab_orchestrator.ai_integration import AI_MODELS_APP
-from containerlab_orchestrator.build import TOO_MANY_DEVICES_MESSAGE
+from containerlab_orchestrator.ai_integration import AI_MODELS_APP, AI_PLANNER_MODULE
+from containerlab_orchestrator.build import BUILT_STATUS_MESSAGE, TOO_MANY_DEVICES_MESSAGE, build_lab
+from containerlab_orchestrator.choices import LabStatusChoices
+from containerlab_orchestrator.clab_client import ClabApiClient
 from containerlab_orchestrator.constants import APP_NAME
-from containerlab_orchestrator.models import Lab
+from containerlab_orchestrator.jobs import NO_CHANGE_MESSAGE
+from containerlab_orchestrator.models import ContainerlabHost, Lab
 from containerlab_orchestrator.selection import (
     EMPTY_SELECTION_MESSAGE,
     HIDDEN_DEVICES_MESSAGE,
     MATCH_ALL_GROUP_MESSAGE,
     NOT_DEVICE_GROUP_MESSAGE,
 )
+from containerlab_orchestrator.subnets import NO_FREE_SUBNET_MESSAGE, POOL_SETTING_MESSAGE
 from containerlab_orchestrator.sync import LAB_JOBS_MODULE
+from containerlab_orchestrator.tests import test_jobs
 from containerlab_orchestrator.tests.fixtures import (
     create_containerlab_hosts,
     create_lab_devices,
@@ -37,11 +47,15 @@ from containerlab_orchestrator.tests.fixtures import (
 )
 from containerlab_orchestrator.tests.test_ai_job_tools import lab_job
 from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
+from containerlab_orchestrator.tests.test_topology import TopologyTestCase
 from containerlab_orchestrator.validators import CIDR_MESSAGE
 
-AI_PLANNER_MODULE = "containerlab_orchestrator.ai_planner"
 NEW_SUBNET = "172.20.30.0/24"
 """A subnet that no lab on clab01 uses."""
+FREE_SUBNET = "172.20.0.0/24"
+"""The first /24 of the default pool that no lab on clab01 uses."""
+HOST_TABLE = ContainerlabHost._meta.db_table
+"""The table that the Job locks before it saves the lab."""
 
 
 def scripted_chat_model(messages):
@@ -214,6 +228,13 @@ class AIPlannerTestCase(TransactionTestCase):
         self.submit_plan(accepted=accepted, device_filter={"bogus": ["x"]})
         self.assertIsNone(accepted.values)
 
+    def test_submit_lab_plan_names_the_free_subnet_tool_of_the_job(self):
+        tool = self.planner._submit_tool(  # pylint: disable=protected-access
+            self.hosts[0], self.user, self.planner.AcceptedPlan(), self.tool
+        )
+        self.assertIn("a management subnet from free_mgmt_subnet_on_host", tool.description)
+        self.assertNotIn("clab_free_mgmt_subnet", tool.description)
+
     def test_unexpected_check_error_clears_the_accepted_plan(self):
         accepted = self.planner.AcceptedPlan()
         self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
@@ -223,7 +244,8 @@ class AIPlannerTestCase(TransactionTestCase):
                 self.submit_plan(accepted=accepted, device_filter={"role": ["leaf"]})
         self.assertIsNone(accepted.values)
 
-    def create_agent(self, name):
+    @staticmethod
+    def create_agent(name):
         """Return a saved AI Agent with a chat model."""
         integration, _ = ExternalIntegration.objects.get_or_create(
             name="Planner LLM", defaults={"remote_url": "https://llm.example.com"}
@@ -238,7 +260,8 @@ class AIPlannerTestCase(TransactionTestCase):
             name=name, system_prompt="Plan labs.", model=model
         )
 
-    def bind_tool(self, agent, name, **fields):
+    @staticmethod
+    def bind_tool(agent, name, **fields):
         """Enable the AI Tool record of the name with the fields, and bind it to the agent."""
         record, _ = apps.get_model(AI_MODELS_APP, "AITool").objects.update_or_create(
             name=name, defaults={"enabled": True, **fields}
@@ -273,3 +296,347 @@ class AIPlannerTestCase(TransactionTestCase):
         self.assertFalse(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
         apps.get_model(AI_MODELS_APP, "AIAgentSubagent").objects.create(parent=supervisor, subagent=specialist)
         self.assertTrue(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
+
+
+def submit_call(**arguments):
+    """Return an AI message that calls submit_lab_plan for a leaf lab, with the arguments changed."""
+    plan = {"name": "lab-new", "mgmt_subnet": NEW_SUBNET, "device_filter": {"role": ["leaf"]}, **arguments}
+    return tool_call("submit_lab_plan", plan)
+
+
+def tool_call(name, arguments):
+    """Return an AI message that calls the tool of the name with the arguments."""
+    message_class = importlib.import_module("langchain_core.messages").AIMessage
+    return message_class("", tool_calls=[{"name": name, "args": arguments, "id": f"call-{name}"}])
+
+
+def job_user(username, skip=(), add_constraints=None, change_constraints=None):
+    """Return a new user with the permissions of the Job, except the actions or the objects in `skip`."""
+    user = AIPlannerTestCase.planner_user(username)
+    lab_constraints = {"add": add_constraints, "view": None, "change": change_constraints}
+    for action, constraints in lab_constraints.items():
+        if action not in skip:
+            grant_permission(user, Lab, action, constraints=constraints)
+    for target, model in (("host", ContainerlabHost), ("agent", apps.get_model(AI_MODELS_APP, "AIAgent"))):
+        if target not in skip:
+            grant_permission(user, model, "view")
+    return user
+
+
+@unittest.skipUnless(
+    apps.is_installed(AI_MODELS_APP) and importlib.util.find_spec("langchain") is not None,
+    "The planner needs the ai-agents extra.",
+)
+class PlanLabFromRequestJobTestCase(TransactionTestCase):  # pylint: disable=too-many-public-methods
+    """Run the Plan Lab From Request Job with a scripted chat model. The agent runs tools on other threads."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Skip when the app did not register the Job, then import the planner."""
+        if f"{AI_PLANNER_MODULE}.PlanLabFromRequest" not in registry["jobs"]:
+            raise unittest.SkipTest("The Job is registered only when enable_ai_integration is True.")
+        super().setUpClass()
+        cls.planner = importlib.import_module(AI_PLANNER_MODULE)
+
+    def setUp(self):
+        """Create the hosts, the devices, the labs, an agent, and a user with all permissions of the Job."""
+        super().setUp()
+        create_lab_statuses()
+        self.lab_devices = create_lab_devices()
+        self.hosts = create_containerlab_hosts()
+        create_labs(self.hosts, self.lab_devices)
+        self.agent = AIPlannerTestCase.create_agent("Lab planner")
+        self.user = job_user("planner")
+        self.chat_model_for = None
+
+    def run_job(self, messages=None, user=None):
+        """Run the Job on clab01 with the agent, the user, and a chat model that answers with the messages.
+
+        With no messages, the model submits a leaf lab plan, then answers.
+        """
+        with mock.patch(
+            f"{AI_MODELS_APP}.services.agents.chat_model_for",
+            return_value=scripted_chat_model(messages or [submit_call(), "Done."]),
+        ) as chat_model_for:
+            job_result = create_job_result_and_run_job(
+                AI_PLANNER_MODULE,
+                "PlanLabFromRequest",
+                username=(user or self.user).username,
+                lab_request="Two leaf switches.",
+                host=self.hosts[0].pk,
+                agent=self.agent.pk,
+            )
+        self.chat_model_for = chat_model_for
+        return job_result
+
+    def assert_refused(self, job_result, message):
+        """Check that the Job failed with the message, made no lab, and called no model."""
+        self.assert_failed_with(job_result, message)
+        self.chat_model_for.assert_not_called()
+
+    def assert_failed_with(self, job_result, message):
+        """Check that the Job failed with the message and made no lab."""
+        self.assertJobResultStatus(job_result, JobResultStatusChoices.STATUS_FAILURE)
+        self.assertIn(message, test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_FAILURE))
+        self.assertFalse(Lab.objects.filter(name="lab-new").exists())
+
+    def test_job_makes_a_planned_lab_owned_by_the_user_then_builds_it(self):
+        closed_on = []
+
+        def close_worker_connection():
+            closed_on.append(threading.get_ident())
+            connection.close()
+
+        worker_connection = mock.Mock(**{"close.side_effect": close_worker_connection})
+        fake_model = importlib.import_module("langchain_core.language_models.fake_chat_models").GenericFakeChatModel
+        messages = [tool_call("free_mgmt_subnet_on_host", {}), submit_call(mgmt_subnet=FREE_SUBNET), "Done."]
+        generate_answer = fake_model._generate  # pylint: disable=protected-access
+        with (
+            mock.patch.object(self.planner, "build_lab", wraps=build_lab) as build,
+            mock.patch.object(self.planner, "connection", worker_connection),
+            mock.patch.object(self.planner, "free_mgmt_subnet", wraps=self.planner.free_mgmt_subnet) as free_subnet,
+            mock.patch.object(fake_model, "_generate", autospec=True, side_effect=generate_answer) as generate,
+        ):
+            job_result = self.run_job(messages)
+        self.assertJobResultStatus(job_result)
+        free_subnet.assert_called_once_with(self.hosts[0])
+        first_message = generate.call_args_list[0].args[1][-1].content
+        self.assertEqual(first_message, self.planner.FIRST_MESSAGE.format(host="clab01", request="Two leaf switches."))
+        self.assertEqual(build.call_args.args[0].status.name, LabStatusChoices.PLANNED)
+        lab = Lab.objects.get(name="lab-new")
+        self.assertEqual(
+            (lab.owner, lab.status.name, lab.mgmt_subnet), (self.user, LabStatusChoices.BUILT, FREE_SUBNET)
+        )
+        self.assertEqual(set(lab.lab_nodes.values_list("node_name", flat=True)), {"leaf1", "leaf2"})
+        made = self.planner.MADE_LAB_MESSAGE.format(lab=lab, host=lab.host, subnet=FREE_SUBNET, nodes=2, links=0)
+        success = job_result.job_log_entries.get(log_level=LogLevelChoices.LOG_SUCCESS, message=made)
+        self.assertEqual(success.log_object, str(lab))
+        self.assertEqual(len(closed_on), 2)
+        self.assertNotIn(threading.get_ident(), closed_on)
+
+    def test_job_logs_unmapped_devices_and_stub_nodes_with_counts_and_caps(self):
+        leaf1, spine1 = self.lab_devices["leaf1"], self.lab_devices["spine1"]
+        TopologyTestCase.connect(
+            TopologyTestCase.add_interfaces(leaf1, "Ethernet1")[0],
+            TopologyTestCase.add_interfaces(spine1, "Ethernet1")[0],
+        )
+        with mock.patch.object(self.planner, "REPORT_NAME_LIMIT", 1):
+            job_result = self.run_job()
+        info = test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_INFO)
+        self.assertIn(self.planner.UNMAPPED_MESSAGE.format(count=2, names="leaf1"), info)
+        self.assertIn(self.planner.STUB_MESSAGE.format(count=1, names="stub-spine1"), info)
+
+    def test_job_with_a_request_that_matches_no_device_makes_no_lab(self):
+        no_match = submit_call(device_filter={"name": ["no-such-device"]})
+        job_result = self.run_job([no_match, "No device matches the request."])
+        answer = "```\nNo device matches the request.\n```"
+        self.assert_failed_with(job_result, self.planner.NO_PLAN_MESSAGE.format(answer=answer))
+
+    def test_last_answer_is_cut_to_2000_characters_in_a_code_block(self):
+        job_result = self.run_job(["x" * 2500])
+        answer = f"```\n{'x' * 2000}\n```"
+        self.assertIn(
+            self.planner.LAST_ANSWER_MESSAGE.format(answer=answer),
+            test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_INFO),
+        )
+
+    def test_job_refuses_an_agent_with_a_binding_off_the_allow_list_before_a_model_call(self):
+        AIPlannerTestCase.bind_tool(
+            self.agent, "clab_deploy_lab", kind="job", module=LAB_JOBS_MODULE, job=lab_job("DeployLab")
+        )
+        job_result = self.run_job()
+        allowed = ", ".join(sorted(self.planner.PLANNER_TOOLS))
+        message = self.planner.REFUSED_BINDINGS_MESSAGE.format(
+            agent=self.agent, names="clab_deploy_lab", allowed=allowed
+        )
+        self.assert_refused(job_result, message)
+        apps.get_model(AI_MODELS_APP, "AIAgentTool").objects.filter(agent=self.agent).delete()
+        specialist = AIPlannerTestCase.create_agent("Device finder")
+        apps.get_model(AI_MODELS_APP, "AIAgentSubagent").objects.create(parent=self.agent, subagent=specialist)
+        job_result = self.run_job()
+        self.assert_refused(job_result, self.planner.SUBAGENTS_MESSAGE.format(agent=self.agent))
+
+    def test_job_starts_no_lab_job_and_calls_no_host(self):
+        lab_job_results = JobResult.objects.filter(job_model__module_name=LAB_JOBS_MODULE)
+        result_count = lab_job_results.count()
+        with mock.patch.object(ClabApiClient, "__init__", return_value=None) as client:
+            job_result = self.run_job()
+        self.assertJobResultStatus(job_result)
+        client.assert_not_called()
+        self.assertEqual(lab_job_results.count(), result_count)
+
+    def test_job_refuses_a_user_without_add_view_or_change_on_lab(self):
+        for action in ("add", "view", "change"):
+            with self.subTest(action=action):
+                job_result = self.run_job(user=job_user(f"no-{action}", skip=[action]))
+                self.assert_refused(job_result, self.planner.LAB_PERMISSION_MESSAGE)
+
+    def test_job_refuses_a_user_who_cannot_view_the_host_or_the_agent(self):
+        for target in ("host", "agent"):
+            with self.subTest(target=target):
+                job_result = self.run_job(user=job_user(f"no-{target}", skip=[target]))
+                self.assert_refused(job_result, self.planner.HIDDEN_INPUT_MESSAGE)
+
+    def test_job_makes_no_lab_when_the_add_constraint_does_not_match(self):
+        user = job_user("other-labs-only", add_constraints={"name": "other-lab"})
+        self.assert_failed_with(self.run_job(user=user), self.planner.ADD_CONSTRAINT_MESSAGE)
+        user = job_user("no-build", change_constraints={"name": "other-lab"})
+        no_build = NO_CHANGE_MESSAGE.format(lab="lab-new", verb="build")
+        self.assert_failed_with(self.run_job(user=user), no_build)
+
+    def test_job_refuses_when_a_budget_of_the_agent_or_a_fallback_model_is_spent(self):
+        fallback = apps.get_model(AI_MODELS_APP, "AIModel").objects.create(
+            provider=self.agent.model.provider, name="fallback-model"
+        )
+        apps.get_model(AI_MODELS_APP, "AIAgentFallback").objects.create(agent=self.agent, model=fallback)
+        budget_model = apps.get_model(AI_MODELS_APP, "AIUsageBudget")
+        budgets = budget_model.objects
+        grant_permission(self.user, budget_model, "view")
+        for scope in ({"agent": self.agent}, {"model": self.agent.model}, {"model": fallback}):
+            with self.subTest(scope=scope):
+                budgets.all().delete()
+                budget = budgets.create(name="Spent", period="day", token_limit=0, **scope)
+                job_result = self.run_job()
+                self.assert_refused(job_result, self.planner.BUDGET_MESSAGE.format(budgets=budget))
+        budgets.all().delete()
+        budgets.create(name="Visible", period="day", token_limit=0, agent=self.agent)
+        budgets.create(name="Hidden", period="day", token_limit=0, model=fallback)
+        user = job_user("some-budgets")
+        grant_permission(user, budget_model, "view", constraints={"name": "Visible"})
+        expected = [
+            self.planner.BUDGET_MESSAGE.format(budgets="Visible"),
+            self.planner.HIDDEN_BUDGETS_MESSAGE.format(count=1),
+        ]
+        self.assert_refused(self.run_job(user=user), " ".join(expected))
+
+    def test_job_reports_a_missing_langchain_with_the_ai_agents_line(self):
+        def missing_langchain():
+            try:
+                raise ImportError("No module named 'langchain'")
+            except ImportError as error:
+                raise ImproperlyConfigured("Install nautobot-ai-models[agents].") from error
+
+        with mock.patch.object(self.planner, "require_langchain", side_effect=missing_langchain):
+            job_result = self.run_job()
+        message = self.planner.MISSING_PACKAGE_MESSAGE.format(error="ImportError: No module named 'langchain'")
+        self.assert_failed_with(job_result, message)
+        failures = test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_FAILURE)
+        self.assertFalse(any("nautobot-ai-models[agents]" in line for line in failures))
+
+    def test_job_reports_an_agent_build_error_a_model_error_and_the_soft_time_limit(self):
+        recursion_error = importlib.import_module("langgraph.errors").GraphRecursionError
+        for patch, message in (
+            ({"side_effect": self.planner.AgentBuildError("The agent is disabled.")}, "The agent is disabled."),
+            (
+                {"return_value": mock.Mock(**{"invoke.side_effect": ValueError("model down")})},
+                self.planner.RUN_FAILED_MESSAGE.format(error_type="ValueError", error="model down"),
+            ),
+            (
+                {"return_value": mock.Mock(**{"invoke.side_effect": SoftTimeLimitExceeded()})},
+                self.planner.TIME_LIMIT_MESSAGE,
+            ),
+            (
+                {"return_value": mock.Mock(**{"invoke.side_effect": recursion_error("Recursion limit reached.")})},
+                self.planner.ITERATION_LIMIT_MESSAGE.format(max_iterations=self.agent.max_iterations),
+            ),
+        ):
+            with self.subTest(message=message), mock.patch.object(self.planner, "build_agent", **patch):
+                self.assert_failed_with(self.run_job(), message)
+
+    def test_job_fails_and_says_a_plan_was_accepted_when_the_run_then_reaches_the_limit(self):
+        type(self.agent).objects.filter(pk=self.agent.pk).update(max_iterations=4)
+        free_subnet = tool_call("free_mgmt_subnet_on_host", {})
+        job_result = self.run_job([submit_call(), free_subnet, free_subnet, free_subnet, "Done."])
+        reason = self.planner.CALL_LIMIT_MESSAGE.format(max_iterations=4)
+        self.assert_failed_with(
+            job_result, self.planner.PLAN_NOT_FINISHED_MESSAGE.format(name="lab-new", reason=reason)
+        )
+        failures = test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_FAILURE)
+        self.assertNotIn(self.planner.ITERATION_LIMIT_MESSAGE.format(max_iterations=4), failures)
+
+    def test_free_subnet_tool_answers_a_full_pool_and_a_bad_pool_setting(self):
+        fake_model = importlib.import_module("langchain_core.language_models.fake_chat_models").GenericFakeChatModel
+        generate_answer = fake_model._generate  # pylint: disable=protected-access
+        closed_on = []
+
+        def close_worker_connection():
+            closed_on.append(threading.get_ident())
+            connection.close()
+
+        worker_connection = mock.Mock(**{"close.side_effect": close_worker_connection})
+        for pool, tool_answer in (
+            ("172.20.21.0/24", NO_FREE_SUBNET_MESSAGE.format(pool="172.20.21.0/24", host=self.hosts[0])),
+            ("172.20.21.0/28", POOL_SETTING_MESSAGE),
+        ):
+            closed_on.clear()
+            plugins_config = {**settings.PLUGINS_CONFIG, APP_NAME: {**DEFAULT_SETTINGS, "mgmt_subnet_pool": pool}}
+            with (
+                self.subTest(pool=pool),
+                override_settings(PLUGINS_CONFIG=plugins_config),
+                mock.patch.object(self.planner, "connection", worker_connection),
+                mock.patch.object(fake_model, "_generate", autospec=True, side_effect=generate_answer) as generate,
+            ):
+                job_result = self.run_job([tool_call("free_mgmt_subnet_on_host", {}), "No subnet."])
+                self.assertEqual(generate.call_args_list[1].args[1][-1].content, tool_answer)
+                answer = "```\nNo subnet.\n```"
+                self.assert_failed_with(job_result, self.planner.NO_PLAN_MESSAGE.format(answer=answer))
+                self.assertEqual(len(closed_on), 1)
+                self.assertNotIn(threading.get_ident(), closed_on)
+
+    def test_job_takes_the_next_free_subnet_when_the_planned_one_is_now_in_use(self):
+        checked_plan = self.planner._checked_plan  # pylint: disable=protected-access
+        planned_status = Status.objects.get_for_model(Lab).get(name=LabStatusChoices.PLANNED)
+
+        def checked_then_taken(*arguments):
+            result = checked_plan(*arguments)
+            Lab.objects.create(
+                name="lab-taken", host=self.hosts[0], owner=self.user, status=planned_status, mgmt_subnet=NEW_SUBNET
+            )
+            return result
+
+        with mock.patch.object(self.planner, "_checked_plan", side_effect=checked_then_taken):
+            with CaptureQueriesContext(connection) as queries:
+                job_result = self.run_job()
+            self.assertJobResultStatus(job_result)
+            host_locks = [query for query in queries if "FOR UPDATE" in query["sql"] and HOST_TABLE in query["sql"]]
+            self.assertEqual(len(host_locks), 1)
+            self.assertEqual(Lab.objects.get(name="lab-new").mgmt_subnet, FREE_SUBNET)
+            self.assertIn(
+                self.planner.SUBNET_CHANGED_MESSAGE.format(old=NEW_SUBNET, new=FREE_SUBNET),
+                test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_INFO),
+            )
+            Lab.objects.filter(name__in=["lab-new", "lab-taken"]).delete()
+            with mock.patch.object(self.planner, "subnet_node_room", side_effect=[253, 1]):
+                job_result = self.run_job()
+            room = self.planner.ROOM_MESSAGE.format(subnet=FREE_SUBNET, room=1, count=2)
+            self.assert_failed_with(job_result, room)
+            Lab.objects.filter(name="lab-taken").delete()
+            with override_settings(
+                PLUGINS_CONFIG={
+                    **settings.PLUGINS_CONFIG,
+                    APP_NAME: {**DEFAULT_SETTINGS, "mgmt_subnet_pool": NEW_SUBNET},
+                }
+            ):
+                job_result = self.run_job()
+        self.assert_failed_with(job_result, NO_FREE_SUBNET_MESSAGE.format(pool=NEW_SUBNET, host=self.hosts[0]))
+
+    def test_job_keeps_the_planned_lab_when_the_build_fails(self):
+        with mock.patch.object(self.planner, "build_lab", side_effect=ValidationError(BUILT_STATUS_MESSAGE)):
+            job_result = self.run_job()
+        self.assertJobResultStatus(job_result, JobResultStatusChoices.STATUS_FAILURE)
+        lab = Lab.objects.get(name="lab-new")
+        self.assertEqual(lab.status.name, LabStatusChoices.PLANNED)
+        failure = job_result.job_log_entries.get(log_level=LogLevelChoices.LOG_FAILURE, message=BUILT_STATUS_MESSAGE)
+        self.assertEqual(failure.log_object, str(lab))
+
+    def test_job_logs_the_build_warnings(self):
+        def build_with_a_warning(lab, user):
+            return build_lab(lab, user)._replace(warnings=["Check the cable of leaf1."])
+
+        with mock.patch.object(self.planner, "build_lab", side_effect=build_with_a_warning):
+            job_result = self.run_job()
+        self.assertJobResultStatus(job_result)
+        self.assertEqual(
+            test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_WARNING),
+            ["Check the cable of leaf1."],
+        )
