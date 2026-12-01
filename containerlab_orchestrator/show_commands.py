@@ -5,6 +5,8 @@ needs a CLI wrapper, and only exact commands of the allow list run. This module 
 """
 
 import re
+import shlex
+from typing import NamedTuple
 
 from django.core.exceptions import ImproperlyConfigured
 from nautobot.apps.config import get_app_settings_or_config
@@ -57,6 +59,19 @@ SETTING_DENIED_MESSAGE = (
 )
 """The error for an extra_show_commands command that holds a word of DENY_WORDS."""
 
+EXEC_RESULT_MESSAGE = (
+    "Node {node} gave no usable exec result. Its kind may not support exec, or the exec failed on the host."
+)
+"""The error for an exec response that does not hold one result."""
+
+
+class ExecResult(NamedTuple):
+    """The result of one command in one node."""
+
+    return_code: int
+    stdout: str
+    stderr: str
+
 
 def _extra_commands():
     """Return the extra_show_commands setting as a mapping of each command list to its stripped commands.
@@ -94,3 +109,29 @@ def allowed_commands(kind):
     if group is None:
         return ()
     return tuple(dict.fromkeys((*DEFAULT_COMMANDS[group], *extra.get(group, ()))))
+
+
+def exec_command_line(kind, command):
+    """Return the command line that runs the show command in the CLI of the kind.
+
+    Raises:
+        ValueError: If the command is not on the allow list of the kind.
+    """
+    if command not in allowed_commands(kind):
+        raise ValueError(f"The command {command!r} is not allowed on kind {kind}.")
+    return shlex.join([*WRAPPERS[kind.lower()], command])
+
+
+def exec_result(response, node):
+    """Return the first result of an exec response for one node.
+
+    Raises:
+        ValueError: With EXEC_RESULT_MESSAGE, if the response does not hold exactly one container with a result.
+    """
+    results = next(iter(response.values())) if isinstance(response, dict) and len(response) == 1 else None
+    item = results[0] if isinstance(results, list) and results else None
+    if isinstance(item, dict):
+        return_code, stdout, stderr = item.get("return-code"), item.get("stdout"), item.get("stderr")
+        if type(return_code) is int and isinstance(stdout, str) and isinstance(stderr, str):
+            return ExecResult(return_code, stdout, stderr)
+    raise ValueError(EXEC_RESULT_MESSAGE.format(node=node))

@@ -9,11 +9,15 @@ from containerlab_orchestrator.show_commands import (
     COMMAND_PATTERN,
     DEFAULT_COMMANDS,
     DENY_WORDS,
+    EXEC_RESULT_MESSAGE,
     SETTING_COMMAND_MESSAGE,
     SETTING_DENIED_MESSAGE,
     SETTING_KIND_MESSAGE,
     SETTING_TYPE_MESSAGE,
+    ExecResult,
     allowed_commands,
+    exec_command_line,
+    exec_result,
 )
 from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
 
@@ -97,3 +101,55 @@ class AllowedCommandsTestCase(SimpleTestCase):
                 with self.subTest(group=group, command=command):
                     self.assertTrue(COMMAND_PATTERN.fullmatch(command))
                     self.assertFalse([word for word in DENY_WORDS if word in command.lower()])
+
+
+class ExecHelpersTestCase(SimpleTestCase):
+    """Test the command line and the result of one exec call."""
+
+    def test_exec_command_line_quotes_the_command_and_refuses_a_command_off_the_list(self):
+        with with_extra_commands({"srl": ["show acl summary"]}):
+            self.assertEqual(
+                exec_command_line("ceos", "show lldp neighbors | json"),
+                "Cli -p 15 -c 'show lldp neighbors | json'",
+            )
+            self.assertEqual(
+                exec_command_line("nokia_srlinux", "show version | as json"), "sr_cli 'show version | as json'"
+            )
+            self.assertEqual(exec_command_line("SRL", "show acl summary"), "sr_cli 'show acl summary'")
+            for kind, command in (
+                ("ceos", "show running-config"),
+                ("ceos", " show version | json"),
+                ("ceos", "show acl summary"),
+                ("linux", "show version | json"),
+            ):
+                with self.subTest(kind=kind, command=command):
+                    with self.assertRaises(ValueError):
+                        exec_command_line(kind, command)
+
+    def test_exec_result_reads_one_result_and_rejects_each_other_shape(self):
+        item = {"cmd": ["sr_cli", "show version | as json"], "return-code": 1, "stdout": "out", "stderr": "err"}
+        self.assertEqual(
+            exec_result({"clab-lab1-srl1": [item, {**item, "return-code": 0}]}, "srl1"),
+            ExecResult(return_code=1, stdout="out", stderr="err"),
+        )
+        bad_shapes = {
+            "empty": {},
+            "two keys": {"a": [item], "b": [item]},
+            "empty list": {"a": []},
+            "a dict value": {"a": item},
+            "an item that is not a dict": {"a": ["text"]},
+            "no return code": {"a": [{"stdout": "", "stderr": ""}]},
+            "no stdout": {"a": [{"return-code": 0, "stderr": ""}]},
+            "no stderr": {"a": [{"return-code": 0, "stdout": ""}]},
+            "a text return code": {"a": [{**item, "return-code": "0"}]},
+            "a bool return code": {"a": [{**item, "return-code": True}]},
+            "a null stdout": {"a": [{**item, "stdout": None}]},
+            "a list stderr": {"a": [{**item, "stderr": []}]},
+            "a list": [item],
+            "null": None,
+        }
+        for case, response in bad_shapes.items():
+            with self.subTest(case=case):
+                with self.assertRaises(ValueError) as context:
+                    exec_result(response, "srl1")
+                self.assertEqual(str(context.exception), EXEC_RESULT_MESSAGE.format(node="srl1"))
