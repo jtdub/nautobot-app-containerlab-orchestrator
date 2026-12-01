@@ -13,7 +13,12 @@ from nautobot.extras.models import DynamicGroup, Status
 
 from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.models import Lab
-from containerlab_orchestrator.selection import select_devices, validate_device_filter
+from containerlab_orchestrator.selection import (
+    EMPTY_SELECTION_MESSAGE,
+    select_devices,
+    selected_devices,
+    validate_device_filter,
+)
 from containerlab_orchestrator.tests.fixtures import create_containerlab_hosts, create_lab_devices, create_labs
 
 BAD_ROLE_MESSAGE = "role: Select a valid choice. nope is not one of the available choices."
@@ -153,6 +158,21 @@ class SelectDevicesTestCase(SelectionTestCase):  # pylint: disable=too-many-ance
         self.assert_selects(self.lab_a, {"leaf1", "leaf2", "spine1"}, user=superuser)
         with override_settings(EXEMPT_VIEW_PERMISSIONS=["dcim.device"]):
             self.assert_selects(self.lab_a, {"leaf1", "leaf2", "spine1"}, user=self.user)
+
+    def test_selected_devices_needs_no_saved_lab(self):
+        lab_count = Lab.objects.count()
+        devices = selected_devices(
+            {"role": ["leaf"]}, self.lab_devices["spine_group"], Device.objects.none(), "new-lab"
+        )
+        self.assertEqual(set(devices.values_list("name", flat=True)), {"leaf1", "leaf2", "spine1"})
+        self.assertEqual(Lab.objects.count(), lab_count)
+        with self.assertRaises(ValidationError) as context:
+            selected_devices({}, None, Device.objects.none(), "new-lab")
+        self.assertEqual(context.exception.messages, [EMPTY_SELECTION_MESSAGE.format(lab="new-lab")])
+        self.add_permissions("dcim.view_device", constraints={"name": "leaf1"})
+        with self.assertRaises(ValidationError) as context:
+            selected_devices({"role": ["leaf"]}, None, Device.objects.none(), "new-lab", user=self.user)
+        self.assertEqual(context.exception.messages, ["You cannot view 1 of the devices that lab new-lab selects."])
 
     def test_static_dynamic_group_selects_its_members(self):
         group = self.make_group("Static devices", group_type="static")

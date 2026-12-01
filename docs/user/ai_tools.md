@@ -67,6 +67,9 @@ nautobot-ai-models writes an AI Tool record for each tool when its **Sync AI Too
 | `clab_get_lab_inspect` | `lab_id` | The last inspect result of one lab: the node states from the containerlab host. |
 | `clab_list_unmapped_devices` | `lab_id` | The devices of one lab that have no node mapping. A deploy makes a default node for each of them. |
 | `clab_list_host_images` | `host` | The container images on one containerlab host, as the host gives them. |
+| `clab_find_devices` | `device_filter` | The devices that a device filter selects and that you can view. |
+| `clab_list_device_groups` | none | The Dynamic Groups of devices that you can view, with the ID, name, and description of each group. |
+| `clab_free_mgmt_subnet` | `host` | The first /24 of the `mgmt_subnet_pool` setting that no lab on the host uses. |
 
 Each record has the kind "Registered in code" and Writable False. The nautobot-ai-models setting
 `new_tools_enabled` sets Enabled on a new record.
@@ -128,8 +131,16 @@ view.` The message names no lab.
 `clab_list_unmapped_devices` also needs the view permission on `dcim | device`. If the lab selects devices that the
 user cannot view, the tool refuses. It gives the count of those devices and names none.
 
-`clab_list_host_images` needs the view permission on `containerlab_orchestrator | containerlab host`. For a host that
-does not exist, or that the user cannot view, the tool returns `No host with that name that you can view.`
+`clab_list_host_images` and `clab_free_mgmt_subnet` need the view permission on
+`containerlab_orchestrator | containerlab host`. For a host that does not exist, or that the user cannot view, each
+tool returns `No host with that name that you can view.`
+
+`clab_find_devices` needs the view permission on `dcim | device`. The tool gives no data about the matches that
+the user cannot view, also not their count. `clab_list_device_groups` needs the view permission on
+`extras | dynamic group`.
+
+`clab_free_mgmt_subnet` checks all labs on the host, also the labs that the user cannot view. Its answer names no
+lab.
 
 A Job tool needs the `run` permission on `extras | job` for the Job. If a person disables the Job, the tool refuses. The lab Job then
 checks the access to the lab, the same as when you run the Job yourself.
@@ -148,8 +159,13 @@ be a web server, not only a worker. It needs access to the URL of the host.
 - For a lab with no build, `clab_get_lab_topology` tells the agent to run Build Lab Topology. For a lab with no
   inspect result, `clab_get_lab_inspect` tells the agent to run Inspect Lab.
 - `host` is the host name, the `host` value that `clab_list_labs` returns.
-- `clab_list_unmapped_devices` and `clab_list_host_images` return 100 items at most. The `more` value gives the count
-  of the items that the tool did not return.
+- `clab_list_unmapped_devices`, `clab_list_host_images`, `clab_find_devices`, and `clab_list_device_groups` return
+  100 items at most. The `more` value gives the count of the items that the tool did not return.
+- `device_filter` is a JSON object with the filter keys of the Nautobot device list, for example
+  `{"location": ["DFW"], "role": ["spine"]}`. For a bad key or value, `clab_find_devices` returns the errors as text.
+- If each /24 of the pool overlaps a lab on the host, `clab_free_mgmt_subnet` returns
+  `No free /24 subnet in <pool> on host <host>.` If the `mgmt_subnet_pool` setting is not valid, it returns the error
+  of the setting.
 - If the `default_node_mapping` setting is not valid, `clab_list_unmapped_devices` returns the error of the setting.
 - `clab_list_unmapped_devices` reads the cached members of the lab Dynamic Group. It does not refresh them. Thus the
   list can differ from the devices that the next Build Lab Topology run selects.

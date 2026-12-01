@@ -9,11 +9,12 @@ import requests
 import yaml
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from nautobot.apps.testing import TestCase
-from nautobot.dcim.models import Device, Platform
+from nautobot.dcim.models import Device, Location, Platform
 from nautobot.extras.models import DynamicGroup, Status
 
 from containerlab_orchestrator.constants import APP_NAME
@@ -38,6 +39,9 @@ READ_ONLY_TOOLS = (
     "clab_get_lab_inspect",
     "clab_list_unmapped_devices",
     "clab_list_host_images",
+    "clab_find_devices",
+    "clab_list_device_groups",
+    "clab_free_mgmt_subnet",
 )
 """The names of the read-only tools that this module registers."""
 
@@ -101,6 +105,8 @@ class AIToolsTestCase(TestCase):
                 self.assertEqual(record.kind, self.kinds.REGISTERED)
                 self.assertFalse(record.writable)
                 self.assertNotIn("user", record.argument_schema.get("properties", {}))
+        find_devices = records.get(name="clab_find_devices")
+        self.assertEqual(find_devices.argument_schema["properties"]["device_filter"], {"type": "object"})
 
     def test_registered_list_labs_filters_by_the_user(self):
         registered = self.ai_registry.get_registered_tool("clab_list_labs")
@@ -383,3 +389,110 @@ class HostImagesToolTestCase(TestCase):
             [(10, self.ai_tools.AI_TOOL_READ_TIMEOUT)] * 2,
         )
         self.close.assert_called_once()
+
+
+@unittest.skipUnless(apps.is_installed(AI_MODELS_APP), "The tools need nautobot-ai-models.")
+class LabPlanToolsTestCase(TestCase):
+    """Call the tools that find devices, list device groups, and give a free subnet, as users with limits."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Import the tools and the subnet helpers, which exist only with the nautobot-ai-models extra."""
+        super().setUpClass()
+        cls.ai_tools = importlib.import_module("containerlab_orchestrator.ai_tools")
+        cls.subnets = importlib.import_module("containerlab_orchestrator.subnets")
+
+    def setUp(self):
+        """Create the devices, the hosts, and the labs. Alice views the device leaf1 and the host clab01 only."""
+        super().setUp()
+        self.devices = create_lab_devices()
+        create_labs(create_containerlab_hosts(), self.devices)
+        self.alice = get_user_model().objects.get(username="alice")
+        grant_permission(self.alice, Device, "view", constraints={"name": "leaf1"})
+        grant_permission(self.alice, ContainerlabHost, "view", constraints={"name": "clab01"})
+        self.admin = get_user_model().objects.create_user(username="plan-admin")
+        grant_permission(self.admin, Device, "view")
+        grant_permission(self.admin, DynamicGroup, "view")
+
+    def test_find_devices_returns_only_viewable_devices_and_no_hidden_count(self):
+        output = self.ai_tools.clab_find_devices({"role": ["leaf"]}, user=self.alice)
+        leaf1 = {
+            "id": str(self.devices["leaf1"].pk),
+            "name": "leaf1",
+            "role": "leaf",
+            "location": "Lab site",
+            "platform": None,
+            "device_type": "Lab switch",
+        }
+        self.assertEqual(json.loads(output), {"devices": [leaf1], "count": 1, "more": 0})
+        self.assertNotIn("leaf2", output)
+
+    def test_find_devices_returns_filter_errors_as_text(self):
+        cases = {
+            "bad value": ({"role": ["nope"]}, "role: Select a valid choice. nope is not one of the available choices."),
+            "two errors": (
+                {"rolez": "x", "role": ["nope"]},
+                "role: Select a valid choice. nope is not one of the available choices. rolez: Unknown filter field.",
+            ),
+            "not an object": ("role=leaf", 'Enter a JSON object, for example {"key": "value"}.'),
+        }
+        for case, (device_filter, expected) in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.ai_tools.clab_find_devices(device_filter, user=self.admin), expected)
+
+    def test_find_devices_caps_the_list_at_100(self):
+        self.assertEqual(self.ai_tools.ITEM_LIST_LIMIT, 100)
+        with mock.patch.object(self.ai_tools, "ITEM_LIST_LIMIT", 1):
+            output = json.loads(self.ai_tools.clab_find_devices({"role": ["leaf"]}, user=self.admin))
+        self.assertEqual([device["name"] for device in output["devices"]], ["leaf1"])
+        self.assertEqual(output, {"devices": output["devices"], "count": 1, "more": 1})
+
+    def test_list_device_groups_returns_only_viewable_device_groups(self):
+        DynamicGroup.objects.create(name="Lab sites", content_type=ContentType.objects.get_for_model(Location))
+        device_groups = DynamicGroup.objects.filter(content_type=ContentType.objects.get_for_model(Device))
+        output = json.loads(self.ai_tools.clab_list_device_groups(user=self.admin))
+        names = {group["name"] for group in output["groups"]}
+        self.assertEqual(names, set(device_groups.values_list("name", flat=True)))
+        self.assertTrue({"Leaf devices", "Spine devices"} <= names)
+        self.assertNotIn("Lab sites", names)
+        self.assertEqual((output["count"], output["more"]), (device_groups.count(), 0))
+        grant_permission(self.alice, DynamicGroup, "view", constraints={"name": "Leaf devices"})
+        leaf_group = self.devices["leaf_group"]
+        self.assertEqual(
+            json.loads(self.ai_tools.clab_list_device_groups(user=self.alice)),
+            {
+                "groups": [{"id": str(leaf_group.pk), "name": "Leaf devices", "description": ""}],
+                "count": 1,
+                "more": 0,
+            },
+        )
+
+    def test_list_device_groups_caps_the_list(self):
+        with mock.patch.object(self.ai_tools, "ITEM_LIST_LIMIT", 1):
+            output = json.loads(self.ai_tools.clab_list_device_groups(user=self.admin))
+        device_groups = DynamicGroup.objects.filter(content_type=ContentType.objects.get_for_model(Device))
+        self.assertEqual((len(output["groups"]), output["count"], output["more"]), (1, 1, device_groups.count() - 1))
+
+    def test_free_mgmt_subnet_hides_a_host_that_the_user_cannot_view(self):
+        for host in ("clab02", "no-such-host"):
+            with self.subTest(host=host):
+                self.assertEqual(
+                    self.ai_tools.clab_free_mgmt_subnet(host, user=self.alice), self.ai_tools.NO_HOST_MESSAGE
+                )
+        self.assertEqual(
+            json.loads(self.ai_tools.clab_free_mgmt_subnet("clab01", user=self.alice)),
+            {"host": "clab01", "mgmt_subnet": "172.20.0.0/24"},
+        )
+
+    def test_free_mgmt_subnet_message_names_no_lab(self):
+        settings = {**DEFAULT_SETTINGS, "mgmt_subnet_pool": "172.20.21.0/24"}
+        with override_settings(PLUGINS_CONFIG={APP_NAME: settings}):
+            output = self.ai_tools.clab_free_mgmt_subnet("clab01", user=self.alice)
+        self.assertEqual(output, "No free /24 subnet in 172.20.21.0/24 on host clab01.")
+        self.assertNotIn("lab-a", output)
+
+    def test_free_mgmt_subnet_tool_returns_the_setting_error_as_text(self):
+        settings = {**DEFAULT_SETTINGS, "mgmt_subnet_pool": "10.0.0.0/25"}
+        with override_settings(PLUGINS_CONFIG={APP_NAME: settings}):
+            output = self.ai_tools.clab_free_mgmt_subnet("clab01", user=self.alice)
+        self.assertEqual(output, self.subnets.POOL_SETTING_MESSAGE)
