@@ -132,6 +132,7 @@ def exec_result(response, node):
     item = results[0] if isinstance(results, list) and results else None
     if isinstance(item, dict):
         return_code, stdout, stderr = item.get("return-code"), item.get("stdout"), item.get("stderr")
-        if type(return_code) is int and isinstance(stdout, str) and isinstance(stderr, str):
+        valid_code = isinstance(return_code, int) and not isinstance(return_code, bool)
+        if valid_code and isinstance(stdout, str) and isinstance(stderr, str):
             return ExecResult(return_code, stdout, stderr)
     raise ValueError(EXEC_RESULT_MESSAGE.format(node=node))
