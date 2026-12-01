@@ -264,8 +264,12 @@ The Job log gives a warning, one time for each run, when:
 
 - The model that answered has an ID that is not the name of the agent model or of a fallback model. The records
   then name the agent model.
-- The provider gave no token usage for a call. The Job writes no record for that call.
+- More than one model of the agent has the name of the model that answered, and the provider type does not tell
+  which. The records then name the first of these models: the agent model, then the fallback models in order.
+- The provider gave no token usage for a call, or gave no input or output token count. The Job writes no record for
+  that call.
 - The Job could not write a record. The run continues.
+- The Job could not save the thread at the end of the run. The thread can then keep the status Running.
 
 If the worker stops the Job at the hard time limit of 660 seconds, the thread keeps the status Running. The **Prune
 Agent Threads** Job does not delete a running thread.

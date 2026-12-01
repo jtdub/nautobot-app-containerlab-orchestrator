@@ -289,10 +289,27 @@ NO_USAGE_MESSAGE = "The model gave no token usage for a call. The Job wrote no A
 WRITE_ERROR_MESSAGE = "The Job could not write an AI usage record: {error_type}: {error}. The run continues."
 """The warning for a usage record that the Job could not save. The Job logs it one time for each run."""
 
+SHARED_NAME_MESSAGE = (
+    "More than one model of the agent has the name {name}. The AI usage records of these models name {model}."
+)
+"""The warning for a model ID that names more than one model of the agent. The Job logs it one time for each run."""
+
+THREAD_SAVE_ERROR_MESSAGE = "The Job could not save the AI agent thread: {error_type}: {error}."
+"""The warning for an AI agent thread that the Job could not save at the end of the run."""
+
+LS_PROVIDER_OF_TYPE = {"openai_compatible": "openai"}
+"""The ls_provider value of each provider type whose chat model class gives a value that is not the type."""
+
 
 def _agent_models(agent):
     """Return the model of the agent, then each available fallback model."""
     return [agent.model, *(binding.model for binding in fallback_models(agent))]
+
+
+def _ls_provider(model):
+    """Return the ls_provider value that the chat model of the AI model gives to the callbacks."""
+    provider_type = model.provider.provider_type
+    return LS_PROVIDER_OF_TYPE.get(provider_type, provider_type)
 
 
 def _usage_recorder(thread, agent):
@@ -305,7 +322,7 @@ def _usage_recorder(thread, agent):
 
     models_by_name = {}
     for model in _agent_models(agent):
-        models_by_name.setdefault(model.name, model)
+        models_by_name.setdefault(model.name, []).append((_ls_provider(model), model))
     job_thread = threading.get_ident()
 
     class UsageRecorder(BaseCallbackHandler):
@@ -318,27 +335,37 @@ def _usage_recorder(thread, agent):
             self.warnings = {}
 
         def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, **kwargs):
-            """Keep the model ID of the call."""
-            self.model_ids[run_id] = (metadata or {}).get("ls_model_name")
+            """Keep the model ID and the ls_provider value of the call."""
+            metadata = metadata or {}
+            self.model_ids[run_id] = (metadata.get("ls_model_name"), metadata.get("ls_provider"))
 
         def on_llm_end(self, response, *, run_id, **kwargs):
             """Write one usage record for each generation of the call that has token usage."""
-            model_id = self.model_ids.pop(run_id, None)
-            model = models_by_name.get(model_id)
-            if model is None:
-                model = agent.model
-                self.warnings.setdefault("model", UNKNOWN_MODEL_MESSAGE.format(model_id=model_id, model=model))
+            model = self._model(*self.model_ids.pop(run_id, (None, None)))
             try:
                 for generations in response.generations:
                     for generation in generations:
-                        self._record(model, generation.message.usage_metadata)
+                        self._record(model, getattr(getattr(generation, "message", None), "usage_metadata", None))
             finally:
                 if threading.get_ident() != job_thread:
                     connection.close()
 
+        def _model(self, model_id, ls_provider):
+            """Return the model of the agent that made the call, or the first match, and keep a warning if unsure."""
+            named = models_by_name.get(model_id)
+            if not named:
+                self.warnings.setdefault("model", UNKNOWN_MODEL_MESSAGE.format(model_id=model_id, model=agent.model))
+                return agent.model
+            same_provider = [model for provider, model in named if provider == ls_provider]
+            if len(named) > 1 and len(same_provider) == 1:
+                return same_provider[0]
+            if len(named) > 1:
+                self.warnings.setdefault("shared", SHARED_NAME_MESSAGE.format(name=model_id, model=named[0][1]))
+            return named[0][1]
+
         def _record(self, model, usage_metadata):
             """Write the usage record of one generation, or keep a warning."""
-            if not usage_metadata:
+            if not usage_metadata or not {"input_tokens", "output_tokens"} <= usage_metadata.keys():
                 self.warnings.setdefault("usage", NO_USAGE_MESSAGE)
                 return
             try:
@@ -535,9 +562,13 @@ class PlanLabFromRequest(Job):
             reason = no_plan_reason = RUN_FAILED_MESSAGE.format(error_type=type(error).__name__, error=error)
         finally:
             thread.finished_at = timezone.now()
-            thread.validated_save()
             for warning in recorder.warnings.values():
                 self.logger.warning(warning)
+            try:
+                thread.validated_save()
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                save_error = THREAD_SAVE_ERROR_MESSAGE.format(error_type=type(error).__name__, error=error)
+                self.logger.warning(save_error)
         plan = accepted.values
         self.fail(
             no_plan_reason if plan is None else PLAN_NOT_FINISHED_MESSAGE.format(name=plan["name"], reason=reason)

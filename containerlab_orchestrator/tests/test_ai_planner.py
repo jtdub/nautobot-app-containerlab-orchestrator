@@ -62,10 +62,11 @@ SCRIPTED_USAGE = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
 """The token usage of each answer of the scripted chat model."""
 
 
-def scripted_chat_model(messages, model="planner-model", with_usage=True):
+def scripted_chat_model(messages, model="planner-model", with_usage=True, provider=""):
     """Return a fake chat model that answers with the messages in order and accepts any tool binding.
 
-    The callbacks get `model` as the model ID. With `with_usage`, each answer with no token usage gets SCRIPTED_USAGE.
+    The callbacks get `model` as the model ID, and `provider`, if given, as the ls_provider value. With `with_usage`,
+    each answer with no token usage gets SCRIPTED_USAGE.
     """
     fake_chat_models = importlib.import_module("langchain_core.language_models.fake_chat_models")
     message_class = importlib.import_module("langchain_core.messages").AIMessage
@@ -74,17 +75,23 @@ def scripted_chat_model(messages, model="planner-model", with_usage=True):
         """A GenericFakeChatModel with a model ID, whose bind_tools returns the model, so that an agent can use it."""
 
         model: str
+        provider: str = ""
 
         def bind_tools(self, tools, *, tool_choice=None, **kwargs):  # pylint: disable=unused-argument
             """Return the model with no change."""
             return self
+
+        def _get_ls_params(self, stop=None, **kwargs):
+            """Return the tracing values, with `provider` as ls_provider if it is given."""
+            params = super()._get_ls_params(stop=stop, **kwargs)
+            return {**params, "ls_provider": self.provider} if self.provider else params
 
     answers = [message_class(message) if isinstance(message, str) else message for message in messages]
     if with_usage:
         answers = [
             answer.model_copy(update={"usage_metadata": answer.usage_metadata or SCRIPTED_USAGE}) for answer in answers
         ]
-    return ScriptedChatModel(messages=iter(answers), model=model)
+    return ScriptedChatModel(messages=iter(answers), model=model, provider=provider)
 
 
 @unittest.skipUnless(
@@ -716,6 +723,40 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         self.assertEqual(list(self.records.values_list("model__name", flat=True)), ["fallback-model"] * 2)
         self.assertEqual(self.warnings(job_result), [])
 
+    def shared_name_fallback(self, agent_type, fallback_type):
+        """Give the agent model the provider type, and add a fallback model of the same name on a new provider."""
+        provider_model = apps.get_model(AI_MODELS_APP, "AIProvider")
+        provider_model.objects.filter(pk=self.agent.model.provider.pk).update(provider_type=agent_type)
+        other = provider_model.objects.create(
+            name="Other provider",
+            external_integration=self.agent.model.provider.external_integration,
+            provider_type=fallback_type,
+        )
+        fallback = apps.get_model(AI_MODELS_APP, "AIModel").objects.create(provider=other, name="planner-model")
+        apps.get_model(AI_MODELS_APP, "AIAgentFallback").objects.create(agent=self.agent, model=fallback)
+        return fallback
+
+    def test_ls_provider_picks_the_fallback_model_that_shares_the_name_of_the_agent_model(self):
+        fallback = self.shared_name_fallback("openai", "anthropic")
+        primary = scripted_chat_model([], provider="openai")
+        answering = scripted_chat_model([submit_call(), "Done."], provider="anthropic")
+        with mock.patch.object(type(primary), "_generate", side_effect=ValueError("The primary model is down.")):
+            job_result = self.run_job(chat_models=[primary, answering])
+        self.assertJobResultStatus(job_result)
+        self.assertEqual(list(self.records.values_list("model", flat=True)), [fallback.pk] * 2)
+        self.assertEqual(self.warnings(job_result), [])
+
+    def test_shared_model_name_that_ls_provider_cannot_split_logs_one_warning(self):
+        self.shared_name_fallback("openai", "openai_compatible")
+        primary = scripted_chat_model([], provider="openai")
+        answering = scripted_chat_model([submit_call(), "Done."], provider="openai")
+        with mock.patch.object(type(primary), "_generate", side_effect=ValueError("The primary model is down.")):
+            job_result = self.run_job(chat_models=[primary, answering])
+        self.assertJobResultStatus(job_result)
+        self.assertEqual(list(self.records.values_list("model", flat=True)), [self.agent.model.pk] * 2)
+        shared = self.planner.SHARED_NAME_MESSAGE.format(name="planner-model", model=self.agent.model)
+        self.assertEqual(self.warnings(job_result), [shared])
+
     def test_unknown_model_id_logs_one_warning(self):
         job_result = self.run_job(chat_models=[scripted_chat_model([submit_call(), "Done."], model="other-model")])
         self.assertJobResultStatus(job_result)
@@ -746,6 +787,26 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         )
         self.assertEqual(self.threads.get().status, self.statuses.FAILED)
 
+    def test_a_thread_save_error_after_the_run_logs_a_warning_after_the_recorder_warnings(self):
+        thread_model = apps.get_model(AI_MODELS_APP, "AIAgentThread")
+        validated_save = thread_model.validated_save
+        saves = []
+
+        def save_then_fail(thread, *args, **kwargs):
+            saves.append(thread.status)
+            if len(saves) > 1:
+                raise ValueError("database down")
+            return validated_save(thread, *args, **kwargs)
+
+        chat_model = scripted_chat_model([submit_call(), "Done."], model="other-model")
+        with mock.patch.object(thread_model, "validated_save", autospec=True, side_effect=save_then_fail):
+            job_result = self.run_job(chat_models=[chat_model])
+        self.assertJobResultStatus(job_result)
+        self.assertTrue(Lab.objects.filter(name="lab-new").exists())
+        unknown = self.planner.UNKNOWN_MODEL_MESSAGE.format(model_id="other-model", model=self.agent.model)
+        save_error = self.planner.THREAD_SAVE_ERROR_MESSAGE.format(error_type="ValueError", error="database down")
+        self.assertEqual(self.warnings(job_result), [unknown, save_error])
+
     def test_a_usage_record_write_error_does_not_stop_the_run(self):
         with mock.patch(f"{AI_MODELS_APP}.services.usage.record", side_effect=ValueError("database down")):
             job_result = self.run_job()
@@ -760,6 +821,19 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         self.assertJobResultStatus(job_result)
         self.assertFalse(self.records.exists())
         self.assertEqual(self.warnings(job_result), [self.planner.NO_USAGE_MESSAGE])
+
+    def test_usage_with_a_missing_token_count_or_no_message_counts_as_no_usage(self):
+        thread = apps.get_model(AI_MODELS_APP, "AIAgentThread").objects.create(agent=self.agent)
+        recorder = self.planner._usage_recorder(thread, self.agent)  # pylint: disable=protected-access
+        outputs = importlib.import_module("langchain_core.outputs")
+        answer = importlib.import_module("langchain_core.messages").AIMessage("Done.")
+        no_output_tokens = answer.model_copy(update={"usage_metadata": {"input_tokens": 10, "total_tokens": 10}})
+        generations = [[outputs.ChatGeneration(message=no_output_tokens)], [outputs.Generation(text="Done.")]]
+        run_id = uuid.uuid4()
+        recorder.on_chat_model_start({}, [], run_id=run_id, metadata={"ls_model_name": "planner-model"})
+        recorder.on_llm_end(outputs.LLMResult(generations=generations), run_id=run_id)
+        self.assertFalse(self.records.exists())
+        self.assertEqual(recorder.warnings, {"usage": self.planner.NO_USAGE_MESSAGE})
 
     def test_spent_budget_counts_the_usage_of_an_earlier_run(self):
         budget_model = apps.get_model(AI_MODELS_APP, "AIUsageBudget")
