@@ -254,6 +254,30 @@ class ClabApiClientTestCase(TestCase):  # pylint: disable=too-many-public-method
                     self.assertIn("is not valid", context.exception.message)
         self.send.assert_not_called()
 
+    def test_exec_posts_the_command_to_the_lab_with_the_node_filter(self):
+        result = {"clab-lab1-srl1": [{"cmd": ["sr_cli"], "return-code": 0, "stdout": "{}", "stderr": ""}]}
+        self.send.return_value = fake_response(200, result)
+        command = "show version | as json"
+        self.assertEqual(self.logged_in_client().exec("lab1", "srl1", command), result)
+        request = self.sent_requests()[0]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.url, f"{HOST_URL}/api/v1/labs/lab1/exec?nodes=srl1")
+        self.assertEqual(request.headers["Authorization"], f"Bearer {TOKEN}")
+        self.assertEqual(json.loads(request.body), {"command": command})
+
+    def test_exec_rejects_a_bad_node_name_before_a_call(self):
+        for node in ("", "a/b", "a b", "a,b", "a?b", "a&nodes=b", "a" * 129, "srl1\n", None):
+            with self.subTest(node=node):
+                with self.assertRaises(ClabApiError) as context:
+                    ClabApiClient(self.host).exec("lab1", node, "show version | json")
+                self.assertEqual(context.exception.message, f"Host {HOST_NAME}: the node name {node!r} is not valid.")
+        self.send.assert_not_called()
+
+    def test_exec_rejects_a_bad_lab_name_before_a_call(self):
+        with self.assertRaises(ClabApiError):
+            ClabApiClient(self.host).exec("a/b", "srl1", "show version | json")
+        self.send.assert_not_called()
+
     def test_lab_name_is_quoted_in_path(self):
         self.send.return_value = fake_response(200, {})
         with mock.patch.object(clab_client, "LAB_NAME_PATTERN", re.compile(r"^[a-z ]+$")):
