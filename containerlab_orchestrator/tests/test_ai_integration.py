@@ -20,7 +20,7 @@ from containerlab_orchestrator.constants import APP_NAME
 from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
 
 APP_DIR = Path(ai_integration.__file__).resolve().parent
-AI_MODULES = {"ai_tools.py", "ai_job_tools.py", "ai_planner.py"}
+AI_MODULES = {"ai_tools.py", "ai_job_tools.py", "ai_planner.py", "ai_agent_run.py"}
 """The only app modules that may import nautobot_ai_models."""
 
 
