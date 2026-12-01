@@ -40,7 +40,7 @@ class SubnetsTestCase(TestCase):
         )
 
     def test_overlapping_lab_count_counts_labs_on_the_same_host_only(self):
-        clab01, clab02, clab03 = self.hosts
+        clab01, clab02, clab03 = self.hosts[0], self.hosts[1], self.hosts[2]
         self.assertEqual(overlapping_lab_count(clab01, "172.20.0.0/16"), 2)
         self.assertEqual(overlapping_lab_count(clab01, "172.20.22.0/24"), 1)
         self.assertEqual(overlapping_lab_count(clab01, "10.10.0.0/30"), 0)
@@ -58,7 +58,7 @@ class SubnetsTestCase(TestCase):
         self.assertEqual(overlapping_lab_count(self.hosts[2], "10.0.0.0/8"), 0)
 
     def test_free_mgmt_subnet_skips_a_used_and_an_overlapping_subnet(self):
-        clab01, clab02, _ = self.hosts
+        clab01, clab02 = self.hosts[0], self.hosts[1]
         self.make_lab(clab01, "172.20.0.0/24")
         self.make_lab(clab01, "172.20.1.128/25")
         self.make_lab(clab02, "172.20.2.0/24")
