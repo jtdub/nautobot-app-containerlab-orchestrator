@@ -188,14 +188,5 @@ def selected_devices(device_filter, dynamic_group, device_qs, label, user=None, 
 
 
 def select_devices(lab, user=None, refresh_group=True):
-    """Return the devices that a saved lab selects, limited to the devices that the user can view.
-
-    With `refresh_group`, the function writes the member cache of the Dynamic Group. Else it reads the cached
-    members. With no user, it applies no view limit.
-
-    Raises:
-        ValidationError: If a source is not valid, if the lab selects no device, or if the user cannot view
-            some devices.
-        RuntimeError: If the refresh finds a group type that Nautobot does not know.
-    """
+    """Return the devices that a saved lab selects, as `selected_devices` does with the sources of the lab."""
     return selected_devices(lab.device_filter, lab.dynamic_group, lab.devices.all(), lab, user, refresh_group)

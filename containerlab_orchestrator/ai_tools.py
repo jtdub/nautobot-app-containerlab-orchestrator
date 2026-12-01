@@ -209,8 +209,8 @@ def clab_free_mgmt_subnet(host: str, *, user) -> str:
         return NO_HOST_MESSAGE
     try:
         subnet = free_mgmt_subnet(clab_host)
-        if subnet is None:
-            return NO_FREE_SUBNET_MESSAGE.format(pool=subnet_pool(), host=clab_host.name)
     except ImproperlyConfigured as error:
         return str(error)
+    if subnet is None:
+        return NO_FREE_SUBNET_MESSAGE.format(pool=subnet_pool(), host=clab_host.name)
     return json.dumps({"host": clab_host.name, "mgmt_subnet": subnet})
