@@ -168,10 +168,9 @@ def clab_find_devices(device_filter: dict, *, user) -> str:
     """Find the devices that a Nautobot device filter selects, for example {"location": ["DFW"], "role": ["spine"]}. Use the filter keys of the Nautobot device list."""
     try:
         validate_json_object(device_filter)
-        matches = validate_device_filter(device_filter).qs
+        devices = validate_device_filter(device_filter).qs.restrict(user, "view")
     except ValidationError as error:
         return " ".join(error.messages)
-    devices = matches.restrict(user, "view")
     total = devices.count()
     shown = [
         {
@@ -184,9 +183,7 @@ def clab_find_devices(device_filter: dict, *, user) -> str:
         }
         for device in devices.select_related("role", "location", "platform", "device_type")[:ITEM_LIST_LIMIT]
     ]
-    return json.dumps(
-        {"devices": shown, "count": len(shown), "more": total - len(shown), "hidden": matches.count() - total}
-    )
+    return json.dumps({"devices": shown, "count": len(shown), "more": total - len(shown)})
 
 
 @register_ai_tool(writable=False, takes_user=True)
