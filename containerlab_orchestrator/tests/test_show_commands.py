@@ -138,6 +138,18 @@ class AllowedCommandsTestCase(SimpleTestCase):
             "show tech-support",
             "show management api http-commands key",
             "show Running-Config | json",
+            "show run",
+            "show runn",
+            "show running",
+            "show running-conf",
+            "show run all",
+            "show start",
+            "show startup",
+            "show tech",
+            "show conf",
+            "show snmp community",
+            "show snmp comm",
+            "show RUN | json",
         ):
             with self.subTest(command=command):
                 with with_extra_commands({"srl": [command]}):
@@ -152,6 +164,12 @@ class AllowedCommandsTestCase(SimpleTestCase):
                 with self.subTest(group=group, command=command):
                     self.assertTrue(COMMAND_PATTERN.fullmatch(command))
                     self.assertFalse([word for word in DENY_WORDS if word in command.lower()])
+        with with_extra_commands({}):
+            self.assertEqual(allowed_commands("ceos"), DEFAULT_COMMANDS["ceos"])
+            self.assertEqual(allowed_commands("srl"), DEFAULT_COMMANDS["srlinux"])
+        with with_extra_commands({"ceos": list(DEFAULT_COMMANDS["ceos"]), "srl": list(DEFAULT_COMMANDS["srlinux"])}):
+            self.assertEqual(allowed_commands("ceos"), DEFAULT_COMMANDS["ceos"])
+            self.assertEqual(allowed_commands("srl"), DEFAULT_COMMANDS["srlinux"])
 
 
 class ExecHelpersTestCase(SimpleTestCase):

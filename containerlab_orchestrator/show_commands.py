@@ -44,6 +44,12 @@ COMMAND_PATTERN = re.compile(r"^show [A-Za-z0-9 ._/-]+( \| (json|as json))?$")
 DENY_WORDS = ("config", "secret", "password", "key", "tech-support", "aaa", "history", "file", "flash", "bash")
 """Words that the lowercase text of an allowed command must not hold."""
 
+PROTECTED_WORDS = ("running-config", "startup-config", "tech-support", "configuration", "configure", "community")
+"""Words that no word of an allowed command may start. The CLI accepts a short form such as `show run`."""
+
+JSON_SUFFIX = re.compile(r" \| (json|as json)$")
+"""The JSON tail of a command, which the check of PROTECTED_WORDS ignores."""
+
 SETTING_TYPE_MESSAGE = "extra_show_commands: the value must map each kind to a list of commands."
 """The error for an extra_show_commands value that is not a mapping of lists of text."""
 
@@ -73,6 +79,15 @@ class ExecResult(NamedTuple):
     stderr: str
 
 
+def _is_denied(command):
+    """Return True if the command holds a word of DENY_WORDS or a short form of a word of PROTECTED_WORDS."""
+    text = command.lower()
+    if any(word in text for word in DENY_WORDS):
+        return True
+    words = JSON_SUFFIX.sub("", text).split()[1:]
+    return any(protected.startswith(word) for word in words for protected in PROTECTED_WORDS)
+
+
 def _extra_commands():
     """Return the extra_show_commands setting as a mapping of each command list to its stripped commands.
 
@@ -92,7 +107,7 @@ def _extra_commands():
         for command in (command.strip() for command in commands):
             if not COMMAND_PATTERN.fullmatch(command):
                 raise ImproperlyConfigured(SETTING_COMMAND_MESSAGE.format(command=command))
-            if any(word in command.lower() for word in DENY_WORDS):
+            if _is_denied(command):
                 raise ImproperlyConfigured(SETTING_DENIED_MESSAGE.format(command=command))
             extra.setdefault(group, []).append(command)
     return extra
