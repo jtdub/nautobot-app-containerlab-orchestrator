@@ -8,19 +8,24 @@ import json
 import uuid
 
 import yaml
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from nautobot.dcim.models import Device
+from nautobot.extras.models import DynamicGroup
 from nautobot_ai_models.tools import register_ai_tool
 
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
 from containerlab_orchestrator.mapper import unmapped_devices
 from containerlab_orchestrator.models import ContainerlabHost, Lab
-from containerlab_orchestrator.selection import select_devices
+from containerlab_orchestrator.selection import select_devices, validate_device_filter
+from containerlab_orchestrator.subnets import NO_FREE_SUBNET_MESSAGE, free_mgmt_subnet, subnet_pool
+from containerlab_orchestrator.validators import validate_json_object
 
 LAB_LIST_LIMIT = 50
 """The most labs that `clab_list_labs` returns."""
 
 ITEM_LIST_LIMIT = 100
-"""The most devices or images that a list tool returns."""
+"""The most devices, groups, or images that a list tool returns."""
 
 AI_TOOL_READ_TIMEOUT = 30
 """Seconds that the login and the request of a host tool wait for a response."""
@@ -156,3 +161,56 @@ def clab_list_host_images(host: str, *, user) -> str:
         return IMAGE_LIST_MESSAGE.format(host=clab_host.name)
     shown = images[:ITEM_LIST_LIMIT]
     return json.dumps({"host": clab_host.name, "images": shown, "count": len(shown), "more": len(images) - len(shown)})
+
+
+@register_ai_tool(writable=False, takes_user=True)
+def clab_find_devices(device_filter: dict, *, user) -> str:
+    """Find the devices that a Nautobot device filter selects, for example {"location": ["DFW"], "role": ["spine"]}. Use the filter keys of the Nautobot device list."""
+    try:
+        validate_json_object(device_filter)
+        matches = validate_device_filter(device_filter).qs
+    except ValidationError as error:
+        return " ".join(error.messages)
+    devices = matches.restrict(user, "view")
+    total = devices.count()
+    shown = [
+        {
+            "id": str(device.pk),
+            "name": device.name,
+            "role": device.role.name if device.role else None,
+            "location": device.location.name if device.location else None,
+            "platform": device.platform.name if device.platform else None,
+            "device_type": device.device_type.model,
+        }
+        for device in devices.select_related("role", "location", "platform", "device_type")[:ITEM_LIST_LIMIT]
+    ]
+    return json.dumps(
+        {"devices": shown, "count": len(shown), "more": total - len(shown), "hidden": matches.count() - total}
+    )
+
+
+@register_ai_tool(writable=False, takes_user=True)
+def clab_list_device_groups(*, user) -> str:
+    """List the Dynamic Groups of devices that you can view, with the ID, name, and description of each group. Send a group ID to submit_lab_plan."""
+    groups = DynamicGroup.objects.restrict(user, "view").filter(content_type=ContentType.objects.get_for_model(Device))
+    total = groups.count()
+    shown = [
+        {"id": str(group.pk), "name": group.name, "description": group.description}
+        for group in groups[:ITEM_LIST_LIMIT]
+    ]
+    return json.dumps({"groups": shown, "count": len(shown), "more": total - len(shown)})
+
+
+@register_ai_tool(writable=False, takes_user=True)
+def clab_free_mgmt_subnet(host: str, *, user) -> str:
+    """Return a free /24 management subnet on one containerlab host. No other lab on the host uses it. Send the host name."""
+    clab_host = ContainerlabHost.objects.restrict(user, "view").filter(name=host).first()
+    if clab_host is None:
+        return NO_HOST_MESSAGE
+    try:
+        subnet = free_mgmt_subnet(clab_host)
+        if subnet is None:
+            return NO_FREE_SUBNET_MESSAGE.format(pool=subnet_pool(), host=clab_host.name)
+    except ImproperlyConfigured as error:
+        return str(error)
+    return json.dumps({"host": clab_host.name, "mgmt_subnet": subnet})
