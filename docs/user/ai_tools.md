@@ -151,6 +151,8 @@ be a web server, not only a worker. It needs access to the URL of the host.
 - `clab_list_unmapped_devices` and `clab_list_host_images` return 100 items at most. The `more` value gives the count
   of the items that the tool did not return.
 - If the `default_node_mapping` setting is not valid, `clab_list_unmapped_devices` returns the error of the setting.
+- `clab_list_unmapped_devices` reads the cached members of the lab Dynamic Group. It does not refresh them. Thus the
+  list can differ from the devices that the next Build Lab Topology run selects.
 - `clab_list_host_images` logs in to the host and then reads the image list. Each call has a 10-second connection
   timeout and a 30-second read timeout, so the tool waits about 80 seconds at most. The `request_timeout` setting
   has no effect on this tool.

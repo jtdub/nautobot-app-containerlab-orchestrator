@@ -9,10 +9,12 @@ import requests
 import yaml
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from nautobot.apps.testing import TestCase
 from nautobot.dcim.models import Device, Platform
-from nautobot.extras.models import Status
+from nautobot.extras.models import DynamicGroup, Status
 
 from containerlab_orchestrator.constants import APP_NAME
 from containerlab_orchestrator.models import ContainerlabHost, Lab, NodeMapping
@@ -249,6 +251,48 @@ class UnmappedDevicesToolTestCase(TestCase):
         self.assertEqual(output, "You cannot view 2 of the devices that lab lab-a selects.")
         for hidden in ("leaf2", "spine1"):
             self.assertNotIn(hidden, output)
+
+    def test_list_unmapped_devices_counts_all_devices_for_a_user_with_no_device_permission(self):
+        output = self.ai_tools.clab_list_unmapped_devices(str(self.lab_a.pk), user=self.alice)
+        self.assertEqual(output, "You cannot view 3 of the devices that lab lab-a selects.")
+
+    def test_list_unmapped_devices_reads_cached_group_members_and_writes_nothing(self):
+        bob = get_user_model().objects.get(username="bob")
+        grant_permission(bob, Device, "view")
+        grant_permission(bob, Lab, "view")
+        with mock.patch.object(DynamicGroup, "update_cached_members") as update_cached_members:
+            output = json.loads(self.ai_tools.clab_list_unmapped_devices(str(self.lab_b.pk), user=bob))
+        update_cached_members.assert_not_called()
+        self.assertEqual([device["name"] for device in output["devices"]], ["leaf1", "leaf2"])
+
+    def test_list_unmapped_devices_reads_a_group_of_unknown_type(self):
+        bob = get_user_model().objects.get(username="bob")
+        grant_permission(bob, Device, "view")
+        grant_permission(bob, Lab, "view")
+        DynamicGroup.objects.filter(pk=self.devices["leaf_group"].pk).update(group_type="unknown")
+        output = json.loads(self.ai_tools.clab_list_unmapped_devices(str(self.lab_b.pk), user=bob))
+        self.assertEqual(output["count"], 2)
+
+    def test_list_unmapped_devices_query_count_does_not_grow_with_the_devices(self):
+        grant_permission(self.alice, Device, "view")
+        leaf1 = self.devices["leaf1"]
+
+        def count_queries():
+            with CaptureQueriesContext(connection) as queries:
+                output = json.loads(self.ai_tools.clab_list_unmapped_devices(str(self.lab_a.pk), user=self.alice))
+            return len(queries), output["count"]
+
+        count_queries()
+        before, _ = count_queries()
+        for number in range(3, 13):
+            Device.objects.create(
+                name=f"leaf{number}",
+                device_type=leaf1.device_type,
+                location=leaf1.location,
+                status=leaf1.status,
+                role=leaf1.role,
+            )
+        self.assertEqual(count_queries(), (before, 12))
 
     def test_list_unmapped_devices_hides_a_lab_that_the_user_cannot_view(self):
         grant_permission(self.alice, Device, "view")

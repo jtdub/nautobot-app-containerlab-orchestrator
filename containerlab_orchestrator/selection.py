@@ -152,15 +152,16 @@ def _refreshed_members(group):
     return group.members
 
 
-def select_devices(lab, user=None):
+def select_devices(lab, user=None, refresh_group=True):
     """Return the devices that a saved lab selects, limited to the devices that the user can view.
 
-    The function writes the member cache of the Dynamic Group. With no user, it applies no view limit.
+    With `refresh_group`, the function writes the member cache of the Dynamic Group. Else it reads the cached
+    members. With no user, it applies no view limit.
 
     Raises:
         ValidationError: If a source is not valid, if the lab selects no device, or if the user cannot view
             some devices.
-        RuntimeError: If the Dynamic Group has a group type that Nautobot does not know.
+        RuntimeError: If the refresh finds a group type that Nautobot does not know.
     """
     try:
         validate_json_object(lab.device_filter)
@@ -171,13 +172,16 @@ def select_devices(lab, user=None):
         sources |= Q(pk__in=validate_device_filter(lab.device_filter).qs.values("pk"))
     if lab.dynamic_group is not None:
         _check_dynamic_group(lab.dynamic_group)
-        sources |= Q(pk__in=_refreshed_members(lab.dynamic_group).values("pk"))
+        members = _refreshed_members(lab.dynamic_group) if refresh_group else lab.dynamic_group.members
+        sources |= Q(pk__in=members.values("pk"))
     selected = Device.objects.filter(sources)
-    devices = selected if user is None else selected.restrict(user, "view")
-    visible_count = devices.count()
-    if not visible_count:
+    selected_count = selected.count()
+    if not selected_count:
         raise ValidationError(EMPTY_SELECTION_MESSAGE.format(lab=lab))
-    hidden_count = selected.count() - visible_count if user is not None else 0
+    if user is None:
+        return selected
+    devices = selected.restrict(user, "view")
+    hidden_count = selected_count - devices.count()
     if hidden_count:
         raise ValidationError(HIDDEN_DEVICES_MESSAGE.format(count=hidden_count, lab=lab))
     return devices
