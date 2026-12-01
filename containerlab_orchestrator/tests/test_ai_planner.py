@@ -58,18 +58,33 @@ HOST_TABLE = ContainerlabHost._meta.db_table
 """The table that the Job locks before it saves the lab."""
 
 
-def scripted_chat_model(messages):
-    """Return a fake chat model that answers with the messages in order and accepts any tool binding."""
+SCRIPTED_USAGE = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+"""The token usage of each answer of the scripted chat model."""
+
+
+def scripted_chat_model(messages, model="planner-model", with_usage=True):
+    """Return a fake chat model that answers with the messages in order and accepts any tool binding.
+
+    The callbacks get `model` as the model ID. With `with_usage`, each answer with no token usage gets SCRIPTED_USAGE.
+    """
     fake_chat_models = importlib.import_module("langchain_core.language_models.fake_chat_models")
+    message_class = importlib.import_module("langchain_core.messages").AIMessage
 
     class ScriptedChatModel(fake_chat_models.GenericFakeChatModel):  # pylint: disable=too-few-public-methods
-        """A GenericFakeChatModel whose bind_tools returns the model, so that an agent can use it."""
+        """A GenericFakeChatModel with a model ID, whose bind_tools returns the model, so that an agent can use it."""
+
+        model: str
 
         def bind_tools(self, tools, *, tool_choice=None, **kwargs):  # pylint: disable=unused-argument
             """Return the model with no change."""
             return self
 
-    return ScriptedChatModel(messages=iter(messages))
+    answers = [message_class(message) if isinstance(message, str) else message for message in messages]
+    if with_usage:
+        answers = [
+            answer.model_copy(update={"usage_metadata": answer.usage_metadata or SCRIPTED_USAGE}) for answer in answers
+        ]
+    return ScriptedChatModel(messages=iter(answers), model=model)
 
 
 @unittest.skipUnless(
@@ -311,7 +326,7 @@ def job_user(username, skip=(), add_constraints=None, change_constraints=None):
     apps.is_installed(AI_MODELS_APP) and importlib.util.find_spec("langchain") is not None,
     "The planner needs the ai-agents extra.",
 )
-class PlanLabFromRequestJobTestCase(TransactionTestCase):
+class PlanLabFromRequestJobBase(TransactionTestCase):
     """Run the Plan Lab From Request Job with a scripted chat model. The agent runs tools on other threads."""
 
     @classmethod
@@ -333,15 +348,14 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
         self.user = job_user("planner")
         self.chat_model_for = None
 
-    def run_job(self, messages=None, user=None):
+    def run_job(self, messages=None, user=None, chat_models=None):
         """Run the Job on clab01 with the agent, the user, and a chat model that answers with the messages.
 
-        With no messages, the model submits a leaf lab plan, then answers.
+        With no messages, the model submits a leaf lab plan, then answers. `chat_models` replaces the model of the
+        agent and of each fallback model, in this order.
         """
-        with mock.patch(
-            f"{AI_MODELS_APP}.services.agents.chat_model_for",
-            return_value=scripted_chat_model(messages or [submit_call(), "Done."]),
-        ) as chat_model_for:
+        chat_models = chat_models or [scripted_chat_model(messages or [submit_call(), "Done."])]
+        with mock.patch(f"{AI_MODELS_APP}.services.agents.chat_model_for", side_effect=chat_models) as chat_model_for:
             job_result = create_job_result_and_run_job(
                 AI_PLANNER_MODULE,
                 "PlanLabFromRequest",
@@ -363,6 +377,10 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
         self.assertJobResultStatus(job_result, JobResultStatusChoices.STATUS_FAILURE)
         self.assertIn(message, test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_FAILURE))
         self.assertFalse(Lab.objects.filter(name="lab-new").exists())
+
+
+class PlanLabFromRequestJobTestCase(PlanLabFromRequestJobBase):
+    """Plan, save, and build a lab with the Job, and refuse the runs that the Job must not do."""
 
     def test_job_makes_a_planned_lab_owned_by_the_user_then_builds_it(self):
         closed_on = []
@@ -584,3 +602,122 @@ class PlanLabFromRequestJobTestCase(TransactionTestCase):
             test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_WARNING),
             ["Check the cable of leaf1."],
         )
+
+
+class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
+    """Check the AI Agent Thread and the AI Usage Records that each run of the Job writes."""
+
+    def setUp(self):
+        """Read the thread statuses, and add the thread and the records of the agent."""
+        super().setUp()
+        self.statuses = importlib.import_module(f"{AI_MODELS_APP}.choices").AIAgentThreadStatusChoices
+        self.threads = apps.get_model(AI_MODELS_APP, "AIAgentThread").objects.filter(agent=self.agent)
+        self.records = apps.get_model(AI_MODELS_APP, "AIUsageRecord").objects.filter(agent=self.agent)
+
+    @staticmethod
+    def warnings(job_result):
+        """Return the warning log lines of the Job Result."""
+        return test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_WARNING)
+
+    def test_job_writes_one_thread_with_status_completed(self):
+        self.assertJobResultStatus(self.run_job())
+        thread = self.threads.get()
+        self.assertEqual(thread.status, self.statuses.COMPLETED)
+        self.assertGreaterEqual(thread.finished_at, thread.started_at)
+
+    def test_job_writes_one_usage_record_for_each_model_call(self):
+        details = {"input_token_details": {"cache_read": 4}, "output_token_details": {"reasoning": 2}}
+        first_usage = {**SCRIPTED_USAGE, **details}
+        first_answer = submit_call().model_copy(update={"usage_metadata": first_usage})
+        job_result = self.run_job([first_answer, "Done."])
+        self.assertJobResultStatus(job_result)
+        thread = self.threads.get()
+        fields = ("thread", "model", "input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens")
+        self.assertEqual(
+            list(self.records.order_by("recorded_at").values_list(*fields, "usage_payload")),
+            [
+                (thread.pk, self.agent.model.pk, 10, 5, 4, 2, first_usage),
+                (thread.pk, self.agent.model.pk, 10, 5, 0, 0, SCRIPTED_USAGE),
+            ],
+        )
+        self.assertEqual(self.warnings(job_result), [])
+
+    def test_usage_record_names_the_fallback_model_that_answered(self):
+        fallback = apps.get_model(AI_MODELS_APP, "AIModel").objects.create(
+            provider=self.agent.model.provider, name="fallback-model"
+        )
+        apps.get_model(AI_MODELS_APP, "AIAgentFallback").objects.create(agent=self.agent, model=fallback)
+        primary = scripted_chat_model([])
+        answering = scripted_chat_model([submit_call(), "Done."], model="fallback-model")
+        with mock.patch.object(type(primary), "_generate", side_effect=ValueError("The primary model is down.")):
+            job_result = self.run_job(chat_models=[primary, answering])
+        self.assertJobResultStatus(job_result)
+        self.assertEqual(list(self.records.values_list("model__name", flat=True)), ["fallback-model"] * 2)
+        self.assertEqual(self.warnings(job_result), [])
+
+    def test_unknown_model_id_logs_one_warning(self):
+        job_result = self.run_job(chat_models=[scripted_chat_model([submit_call(), "Done."], model="other-model")])
+        self.assertJobResultStatus(job_result)
+        self.assertEqual(list(self.records.values_list("model__name", flat=True)), ["planner-model"] * 2)
+        unknown = self.planner.UNKNOWN_MODEL_MESSAGE.format(model_id="other-model", model=self.agent.model)
+        self.assertEqual(self.warnings(job_result), [unknown])
+
+    def test_thread_status_is_failed_when_the_model_call_raises_or_times_out(self):
+        for error in (ValueError("model down"), SoftTimeLimitExceeded()):
+            built = mock.Mock(**{"invoke.side_effect": error})
+            with (
+                self.subTest(error=type(error).__name__),
+                mock.patch.object(self.planner, "build_agent", return_value=built),
+            ):
+                self.assertJobResultStatus(self.run_job(), JobResultStatusChoices.STATUS_FAILURE)
+                thread = self.threads.get()
+                self.assertEqual(thread.status, self.statuses.FAILED)
+                self.assertGreaterEqual(thread.finished_at, thread.started_at)
+                thread.delete()
+
+    def test_a_usage_record_write_error_does_not_stop_the_run(self):
+        with mock.patch(f"{AI_MODELS_APP}.services.usage.record", side_effect=ValueError("database down")):
+            job_result = self.run_job()
+        self.assertJobResultStatus(job_result)
+        self.assertTrue(Lab.objects.filter(name="lab-new").exists())
+        self.assertEqual(self.threads.get().status, self.statuses.COMPLETED)
+        write_error = self.planner.WRITE_ERROR_MESSAGE.format(error_type="ValueError", error="database down")
+        self.assertEqual(self.warnings(job_result), [write_error])
+
+    def test_no_usage_metadata_logs_one_warning(self):
+        job_result = self.run_job(chat_models=[scripted_chat_model([submit_call(), "Done."], with_usage=False)])
+        self.assertJobResultStatus(job_result)
+        self.assertFalse(self.records.exists())
+        self.assertEqual(self.warnings(job_result), [self.planner.NO_USAGE_MESSAGE])
+
+    def test_spent_budget_counts_the_usage_of_an_earlier_run(self):
+        budget_model = apps.get_model(AI_MODELS_APP, "AIUsageBudget")
+        grant_permission(self.user, budget_model, "view")
+        budget = budget_model.objects.create(name="Thirty tokens", period="day", token_limit=30, agent=self.agent)
+        self.assertJobResultStatus(self.run_job())
+        Lab.objects.filter(name="lab-new").delete()
+        self.assert_refused(self.run_job(), self.planner.BUDGET_MESSAGE.format(budgets=budget))
+
+    def test_usage_recorder_closes_its_connection_off_the_job_thread(self):
+        closed_on = []
+
+        def close_worker_connection():
+            closed_on.append(threading.get_ident())
+            connection.close()
+
+        thread = apps.get_model(AI_MODELS_APP, "AIAgentThread").objects.create(agent=self.agent)
+        recorder = self.planner._usage_recorder(thread, self.agent)  # pylint: disable=protected-access
+        outputs = importlib.import_module("langchain_core.outputs")
+        answer = importlib.import_module("langchain_core.messages").AIMessage("Done.", usage_metadata=SCRIPTED_USAGE)
+        run_id = uuid.uuid4()
+        recorder.on_chat_model_start({}, [], run_id=run_id, metadata={"ls_model_name": "planner-model"})
+        worker = threading.Thread(
+            target=recorder.on_llm_end,
+            args=(outputs.LLMResult(generations=[[outputs.ChatGeneration(message=answer)]]),),
+            kwargs={"run_id": run_id},
+        )
+        with mock.patch.object(self.planner, "connection", mock.Mock(**{"close.side_effect": close_worker_connection})):
+            worker.start()
+            worker.join()
+        self.assertEqual(closed_on, [worker.ident])
+        self.assertEqual(self.records.get().model, self.agent.model)

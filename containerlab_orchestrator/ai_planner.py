@@ -8,11 +8,13 @@ import uuid
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection, transaction
+from django.utils import timezone
 from nautobot.apps.jobs import Job, ObjectVar, TextVar, register_jobs
 from nautobot.dcim.models import Device
 from nautobot.extras.models import DynamicGroup
-from nautobot_ai_models.choices import AIToolKindChoices
-from nautobot_ai_models.models import AIAgent, AIUsageBudget
+from nautobot_ai_models.choices import AIAgentThreadStatusChoices, AIToolKindChoices
+from nautobot_ai_models.models import AIAgent, AIAgentThread, AIUsageBudget
+from nautobot_ai_models.services import usage
 from nautobot_ai_models.services.agents import (
     AgentBuildError,
     build_agent,
@@ -267,6 +269,81 @@ UNMAPPED_MESSAGE = "Devices with no node mapping, which get the default node: {c
 STUB_MESSAGE = "Stub nodes: {count}. {names}"
 """The report line of the stub nodes."""
 
+UNKNOWN_MODEL_MESSAGE = (
+    "The model ID {model_id} is not the name of the agent model or of a fallback model. "
+    "The AI usage records name the agent model {model}."
+)
+"""The warning for a model ID that names no model of the agent. The Job logs it one time for each run."""
+
+NO_USAGE_MESSAGE = "The model gave no token usage for a call. The Job wrote no AI usage record for that call."
+"""The warning for a model call with no token usage. The Job logs it one time for each run."""
+
+WRITE_ERROR_MESSAGE = "The Job could not write an AI usage record: {error_type}: {error}. The run continues."
+"""The warning for a usage record that the Job could not save. The Job logs it one time for each run."""
+
+
+def _usage_recorder(thread, agent):
+    """Return a LangChain callback handler that writes one AI Usage Record on the thread for each model call.
+
+    The handler keeps its warnings in `warnings`, one for each kind, for the Job to log after the run. Off the Job
+    thread, it closes its database connection after each call.
+    """
+    from langchain_core.callbacks import BaseCallbackHandler  # pylint: disable=import-outside-toplevel
+
+    models_by_name = {binding.model.name: binding.model for binding in fallback_models(agent)}
+    models_by_name[agent.model.name] = agent.model
+    job_thread = threading.get_ident()
+
+    class UsageRecorder(BaseCallbackHandler):
+        """Write the token usage of each model call of one run."""
+
+        def __init__(self):
+            """Start with no model ID and no warning."""
+            super().__init__()
+            self.model_ids = {}
+            self.warnings = {}
+
+        def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, **kwargs):
+            """Keep the model ID of the call."""
+            self.model_ids[run_id] = (metadata or {}).get("ls_model_name")
+
+        def on_llm_end(self, response, *, run_id, **kwargs):
+            """Write one usage record for each generation of the call that has token usage."""
+            model_id = self.model_ids.pop(run_id, None)
+            model = models_by_name.get(model_id)
+            if model is None:
+                model = agent.model
+                self.warnings.setdefault("model", UNKNOWN_MODEL_MESSAGE.format(model_id=model_id, model=model))
+            try:
+                for generation in (each for generations in response.generations for each in generations):
+                    self._record(model, getattr(getattr(generation, "message", None), "usage_metadata", None))
+            finally:
+                if threading.get_ident() != job_thread:
+                    connection.close()
+
+        def _record(self, model, usage_metadata):
+            """Write the usage record of one generation, or keep a warning."""
+            if not usage_metadata:
+                self.warnings.setdefault("usage", NO_USAGE_MESSAGE)
+                return
+            try:
+                usage.record(
+                    thread,
+                    agent,
+                    model,
+                    input_tokens=usage_metadata.get("input_tokens", 0),
+                    output_tokens=usage_metadata.get("output_tokens", 0),
+                    cached_input_tokens=usage_metadata.get("input_token_details", {}).get("cache_read") or 0,
+                    reasoning_tokens=usage_metadata.get("output_token_details", {}).get("reasoning") or 0,
+                    usage_payload=dict(usage_metadata),
+                )
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                self.warnings.setdefault(
+                    "write", WRITE_ERROR_MESSAGE.format(error_type=type(error).__name__, error=error)
+                )
+
+    return UsageRecorder()
+
 
 def _free_subnet_tool(host, tool):
     """Return the free_mgmt_subnet_on_host tool of one run, bound to the host of the Job.
@@ -419,15 +496,33 @@ class PlanLabFromRequest(Job):
         except (AgentBuildError, ImportError, ImproperlyConfigured) as error:
             self.fail(_build_failure(error))
             return None
+        return self._invoke(built, agent, FIRST_MESSAGE.format(host=host, request=lab_request))
+
+    def _invoke(self, built, agent, first_message):
+        """Run the built agent on the first message, and return its final state, or None.
+
+        The run writes one AI Agent Thread, which ends completed or failed, and one AI Usage Record for each model call.
+        """
+        thread = AIAgentThread(agent=agent)
+        thread.validated_save()
+        recorder = _usage_recorder(thread, agent)
+        thread.status = AIAgentThreadStatusChoices.FAILED
         try:
-            first_message = FIRST_MESSAGE.format(host=host, request=lab_request)
-            return built.invoke({"messages": [{"role": "user", "content": first_message}]}, config=run_config(agent))
+            config = {**run_config(agent), "callbacks": [recorder]}
+            answer = built.invoke({"messages": [{"role": "user", "content": first_message}]}, config=config)
+            thread.status = AIAgentThreadStatusChoices.COMPLETED
+            return answer
         except SoftTimeLimitExceeded:
             self.fail(TIME_LIMIT_MESSAGE)
         except RecursionError:
             self.fail(ITERATION_LIMIT_MESSAGE.format(max_iterations=agent.max_iterations))
         except Exception as error:  # pylint: disable=broad-exception-caught
             self.fail(RUN_FAILED_MESSAGE.format(error_type=type(error).__name__, error=error))
+        finally:
+            thread.finished_at = timezone.now()
+            thread.validated_save()
+            for warning in recorder.warnings.values():
+                self.logger.warning(warning)
         return None
 
     def _refusal(self, host, agent):
