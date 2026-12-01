@@ -1,21 +1,39 @@
-"""Check the lab plan that an AI agent submits, before the Plan Lab From Request Job writes it. Import no LangChain."""
+"""The Plan Lab From Request Job, in which an AI agent plans a lab and the Job code writes it. Import no LangChain."""
 
+import re
 import threading
 import uuid
 
+from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import connection
+from django.db import connection, transaction
+from nautobot.apps.jobs import Job, ObjectVar, TextVar, register_jobs
 from nautobot.dcim.models import Device
 from nautobot.extras.models import DynamicGroup
 from nautobot_ai_models.choices import AIToolKindChoices
-from nautobot_ai_models.services.agents import named_bindings
+from nautobot_ai_models.models import AIAgent
+from nautobot_ai_models.services.agents import (
+    AgentBuildError,
+    build_agent,
+    fallback_models,
+    named_bindings,
+    require_langchain,
+    run_config,
+)
+from nautobot_ai_models.services.usage import exceeded_budgets
 
 from containerlab_orchestrator import ai_tools
-from containerlab_orchestrator.build import _check_device_count, _device_limit
-from containerlab_orchestrator.jobs import error_lines
-from containerlab_orchestrator.models import Lab
-from containerlab_orchestrator.selection import selected_devices
-from containerlab_orchestrator.subnets import overlapping_lab_count
+from containerlab_orchestrator.build import _check_device_count, _device_limit, build_lab
+from containerlab_orchestrator.jobs import error_lines, lab_access_message
+from containerlab_orchestrator.mapper import unmapped_devices
+from containerlab_orchestrator.models import ContainerlabHost, Lab
+from containerlab_orchestrator.selection import select_devices, selected_devices
+from containerlab_orchestrator.subnets import (
+    NO_FREE_SUBNET_MESSAGE,
+    free_mgmt_subnet,
+    overlapping_lab_count,
+    subnet_pool,
+)
 from containerlab_orchestrator.validators import subnet_node_room, validate_ipv4_network
 
 name = "Containerlab Orchestrator"  # pylint: disable=invalid-name
@@ -175,3 +193,237 @@ def _submit_tool(host, user, accepted, tool):
         return ACCEPTED_MESSAGE.format(name=name, count=values["device_count"], subnet=mgmt_subnet)
 
     return submit_lab_plan
+
+
+ANSWER_LIMIT = 2000
+"""The most characters of the last answer of the agent that the Job logs."""
+
+REPORT_NAME_LIMIT = 100
+"""The most names in each list of the report."""
+
+SOFT_TIME_LIMIT = 600
+"""The seconds that the agent run can take before Celery stops it."""
+
+LAB_PERMISSION_MESSAGE = "You need the add, view, and change permissions on labs to run this Job."
+"""The failure for a user who cannot add, view, or change labs."""
+
+HIDDEN_INPUT_MESSAGE = "You cannot view the host or the agent that you selected."
+"""The failure for a host or an agent that the user cannot view. It names neither."""
+
+REFUSED_BINDINGS_MESSAGE = (
+    "Agent {agent} binds tools that this Job does not run: {names}. Bind only these tools: {allowed}."
+)
+"""The failure for an agent with a binding that is not on the allow-list."""
+
+SUBAGENTS_MESSAGE = "Agent {agent} has subagents. This Job runs one agent only."
+"""The failure for an agent with a subagent."""
+
+BUDGET_MESSAGE = "These AI usage budgets are spent: {budgets}."
+"""The failure for a spent budget of the agent or of one of its models."""
+
+MISSING_PACKAGE_MESSAGE = "{error} Install nautobot-containerlab-orchestrator[ai-agents]."
+"""The failure for LangChain or a provider client that is not installed."""
+
+RUN_FAILED_MESSAGE = "The agent run failed: {error_type}: {error}."
+"""The failure for an error in the agent run."""
+
+TIME_LIMIT_MESSAGE = f"The agent did not finish in {SOFT_TIME_LIMIT} seconds."
+"""The failure for an agent run that reached the soft time limit."""
+
+LAST_ANSWER_MESSAGE = "The last answer of the agent:\n\n{answer}"
+"""The log line with the last answer of the agent, in a code block."""
+
+NO_PLAN_MESSAGE = "The agent made no lab plan. Its last answer:\n\n{answer}"
+"""The failure for a run in which submit_lab_plan accepted no plan, or the last plan was rejected."""
+
+SUBNET_CHANGED_MESSAGE = "Subnet {old} is now in use. The lab uses {new}."
+"""The log line for a planned subnet that another lab took before the save."""
+
+ADD_CONSTRAINT_MESSAGE = "Your add permission on labs does not allow this lab."
+"""The failure for a lab that the add constraints of the user do not match."""
+
+MADE_LAB_MESSAGE = (
+    "Made lab {lab} on host {host} with management subnet {subnet}: {nodes} nodes, {links} links. "
+    "Open the lab to see the topology graph. It is not deployed."
+)
+"""The success line of the Job."""
+
+UNMAPPED_MESSAGE = "Devices with no node mapping, which get the default node: {count}. {names}"
+"""The report line of the devices with no node mapping."""
+
+STUB_MESSAGE = "Stub nodes: {count}. {names}"
+"""The report line of the stub nodes."""
+
+
+def _code_block(text):
+    """Return the text as a Markdown code block, with a fence that the text cannot close."""
+    longest_run = max((len(run) for run in re.findall("`+", text)), default=0)
+    fence = "`" * max(3, longest_run + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
+def _spent_budgets(agent):
+    """Return the names of the spent budgets of the agent, its model, and its available fallback models."""
+    models = [agent.model, *(binding.model for binding in fallback_models(agent))]
+    spent = {budget.pk: budget for model in models for budget in exceeded_budgets(agent, model)}
+    return sorted(str(budget) for budget in spent.values())
+
+
+def _save_lab(job, host, plan):
+    """Save the accepted plan as a Planned lab of the Job user, under a lock of the host row, and return it.
+
+    If another lab took the planned subnet, the lab gets the next free /24 of the pool.
+
+    Raises:
+        ValidationError: If no free subnet fits, the lab is not valid, or the user may not add or build it.
+        ImproperlyConfigured: If the mgmt_subnet_pool setting is not valid.
+    """
+    with transaction.atomic():
+        locked_host = ContainerlabHost.objects.select_for_update().get(pk=host.pk)
+        subnet = plan["mgmt_subnet"]
+        if overlapping_lab_count(locked_host, subnet):
+            new_subnet = free_mgmt_subnet(locked_host)
+            if new_subnet is None:
+                raise ValidationError(NO_FREE_SUBNET_MESSAGE.format(pool=subnet_pool(), host=locked_host))
+            room = subnet_node_room(new_subnet)
+            if plan["device_count"] > room:
+                raise ValidationError(ROOM_MESSAGE.format(subnet=new_subnet, room=room, count=plan["device_count"]))
+            job.logger.info(SUBNET_CHANGED_MESSAGE.format(old=subnet, new=new_subnet))
+            subnet = new_subnet
+        lab = Lab(
+            host=locked_host,
+            name=plan["name"],
+            mgmt_subnet=subnet,
+            device_filter=plan["device_filter"],
+            dynamic_group=plan["dynamic_group"],
+        )
+        lab.set_create_defaults(job.user)
+        lab.validated_save()
+        if not Lab.objects.restrict(job.user, "add").filter(pk=lab.pk).exists():
+            raise ValidationError(ADD_CONSTRAINT_MESSAGE)
+        access_message = lab_access_message(lab, job.user, "build")
+        if access_message:
+            raise ValidationError(access_message)
+    return lab
+
+
+def _name_list(names):
+    """Return the first names of the list, joined with a comma."""
+    return ", ".join(names[:REPORT_NAME_LIMIT])
+
+
+def _report(job, lab):
+    """Log the count and the names of the devices with no node mapping, and of the stub nodes of the lab."""
+    unmapped = unmapped_devices(select_devices(lab, job.user, refresh_group=False)).order_by("name")
+    unmapped_names = list(unmapped.values_list("name", flat=True))
+    job.logger.info(UNMAPPED_MESSAGE.format(count=len(unmapped_names), names=_name_list(unmapped_names)))
+    stub_names = list(lab.lab_nodes.filter(is_stub=True).order_by("node_name").values_list("node_name", flat=True))
+    job.logger.info(STUB_MESSAGE.format(count=len(stub_names), names=_name_list(stub_names)))
+
+
+class PlanLabFromRequest(Job):
+    """Let an AI agent plan a lab from a request in plain language, then save the lab and build its topology."""
+
+    lab_request = TextVar(label="Request", description="What lab you want, in plain language.")
+    host = ObjectVar(model=ContainerlabHost, description="The containerlab host of the lab.")
+    agent = ObjectVar(model=AIAgent, description="The agent that plans the lab.")
+
+    class Meta:  # pylint: disable=too-few-public-methods
+        """Job metadata."""
+
+        name = "Plan Lab From Request"
+        description = "An AI agent makes a Planned lab from your request and builds its topology. It does not deploy."
+        has_sensitive_variables = False
+        soft_time_limit = SOFT_TIME_LIMIT
+        time_limit = SOFT_TIME_LIMIT + 60
+
+    def run(self, lab_request, host, agent):  # pylint: disable=arguments-differ
+        """Check the user and the agent, run the agent, save the accepted plan, build the lab, and report.
+
+        Returns:
+            The node and link counts of the build, or None if the Job failed.
+        """
+        refusal = self._refusal(host, agent)
+        if refusal:
+            self.fail(refusal)
+            return None
+        accepted = AcceptedPlan()
+        answer = self._run_agent(lab_request, host, agent, accepted)
+        if answer is None:
+            return None
+        last_answer = _code_block(answer["messages"][-1].text[:ANSWER_LIMIT])
+        self.logger.info(LAST_ANSWER_MESSAGE.format(answer=last_answer))
+        plan = accepted.values
+        if plan is None:
+            self.fail(NO_PLAN_MESSAGE.format(answer=last_answer))
+            return None
+        return self._save_and_build(host, plan)
+
+    def _run_agent(self, lab_request, host, agent, accepted):
+        """Build the agent with submit_lab_plan, run it on the request, and return its final state, or None."""
+        try:
+            _, tool = require_langchain()
+            submit = _submit_tool(host, self.user, accepted, tool)
+            built = build_agent(agent, extra_tools=[submit], user=self.user)
+        except (ImportError, ImproperlyConfigured) as error:
+            cause = error.__cause__ or error
+            self.fail(MISSING_PACKAGE_MESSAGE.format(error=f"{type(cause).__name__}: {cause}"))
+            return None
+        except AgentBuildError as error:
+            self.fail(str(error))
+            return None
+        try:
+            return built.invoke({"messages": [{"role": "user", "content": lab_request}]}, config=run_config(agent))
+        except SoftTimeLimitExceeded:
+            self.fail(TIME_LIMIT_MESSAGE)
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            self.fail(RUN_FAILED_MESSAGE.format(error_type=type(error).__name__, error=error))
+        return None
+
+    def _refusal(self, host, agent):
+        """Return the reason that the Job must not run the agent for the user, or an empty string."""
+        if not all(
+            self.user.has_perm(f"containerlab_orchestrator.{action}_lab") for action in ("add", "view", "change")
+        ):
+            return LAB_PERMISSION_MESSAGE
+        if not (
+            ContainerlabHost.objects.restrict(self.user, "view").filter(pk=host.pk).exists()
+            and AIAgent.objects.restrict(self.user, "view").filter(pk=agent.pk).exists()
+        ):
+            return HIDDEN_INPUT_MESSAGE
+        refused = _refused_bindings(agent)
+        if refused:
+            allowed = ", ".join(sorted(PLANNER_TOOLS))
+            return REFUSED_BINDINGS_MESSAGE.format(agent=agent, names=", ".join(refused), allowed=allowed)
+        if _has_subagents(agent):
+            return SUBAGENTS_MESSAGE.format(agent=agent)
+        spent = _spent_budgets(agent)
+        if spent:
+            return BUDGET_MESSAGE.format(budgets=", ".join(spent))
+        return ""
+
+    def _save_and_build(self, host, plan):
+        """Save the plan as a lab, build it, and log the result. Keep the lab when the build fails."""
+        try:
+            lab = _save_lab(self, host, plan)
+        except (ValidationError, ImproperlyConfigured) as error:
+            for line in error_lines(error):
+                self.fail(line)
+            return None
+        try:
+            result = build_lab(lab, self.user)
+        except (ValidationError, ImproperlyConfigured) as error:
+            for line in error_lines(error):
+                self.fail(line, extra={"object": lab})
+            return None
+        for warning in result.warnings:
+            self.logger.warning(warning, extra={"object": result.lab})
+        made = MADE_LAB_MESSAGE.format(
+            lab=result.lab, host=host, subnet=result.lab.mgmt_subnet, nodes=result.node_count, links=result.link_count
+        )
+        self.logger.success(made, extra={"object": result.lab})
+        _report(self, result.lab)
+        return {"nodes": result.node_count, "links": result.link_count}
+
+
+register_jobs(PlanLabFromRequest)

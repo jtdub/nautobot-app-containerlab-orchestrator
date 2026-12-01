@@ -53,7 +53,7 @@ class RegisterAIIntegrationTestCase(SimpleTestCase):
             self.register(True, installed=False).assert_not_called()
         self.assertEqual([record.getMessage() for record in logs.records], [NOT_INSTALLED_WARNING])
 
-    def test_register_ai_integration_imports_ai_tools_when_the_setting_is_on_and_ai_models_is_installed(self):
+    def test_register_ai_integration_imports_the_planner_when_the_setting_is_on(self):
         with mock.patch.object(ai_integration.apps, "is_installed", return_value=True) as is_installed:
             with with_setting(True), mock.patch.object(ai_integration, "import_module") as import_module:
                 with mock.patch.object(ai_integration, "nautobot_database_ready"):
@@ -61,7 +61,11 @@ class RegisterAIIntegrationTestCase(SimpleTestCase):
         is_installed.assert_called_once_with(AI_MODELS_APP)
         self.assertEqual(
             import_module.call_args_list,
-            [mock.call("containerlab_orchestrator.ai_tools"), mock.call("containerlab_orchestrator.ai_job_tools")],
+            [
+                mock.call("containerlab_orchestrator.ai_tools"),
+                mock.call("containerlab_orchestrator.ai_planner"),
+                mock.call("containerlab_orchestrator.ai_job_tools"),
+            ],
         )
 
     @unittest.skipUnless(apps.is_installed(AI_MODELS_APP), "The handler needs nautobot-ai-models.")
