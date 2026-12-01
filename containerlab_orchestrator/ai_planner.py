@@ -221,7 +221,7 @@ SUBAGENTS_MESSAGE = "Agent {agent} has subagents. This Job runs one agent only."
 BUDGET_MESSAGE = "These AI usage budgets are spent: {budgets}."
 """The failure for a spent budget of the agent or of one of its models."""
 
-MISSING_PACKAGE_MESSAGE = "{error} Install nautobot-containerlab-orchestrator[ai-agents]."
+MISSING_PACKAGE_MESSAGE = "{error}. Install nautobot-containerlab-orchestrator[ai-agents]."
 """The failure for LangChain or a provider client that is not installed."""
 
 RUN_FAILED_MESSAGE = "The agent run failed: {error_type}: {error}."
