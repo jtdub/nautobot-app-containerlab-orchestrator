@@ -9,11 +9,11 @@ import requests
 import yaml
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from nautobot.apps.testing import TestCase
-from django.contrib.contenttypes.models import ContentType
 from nautobot.dcim.models import Device, Location, Platform
 from nautobot.extras.models import DynamicGroup, Status
 

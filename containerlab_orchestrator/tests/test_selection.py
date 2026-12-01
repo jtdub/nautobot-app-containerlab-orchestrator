@@ -161,7 +161,9 @@ class SelectDevicesTestCase(SelectionTestCase):  # pylint: disable=too-many-ance
 
     def test_selected_devices_needs_no_saved_lab(self):
         lab_count = Lab.objects.count()
-        devices = selected_devices({"role": ["leaf"]}, self.lab_devices["spine_group"], Device.objects.none(), "new-lab")
+        devices = selected_devices(
+            {"role": ["leaf"]}, self.lab_devices["spine_group"], Device.objects.none(), "new-lab"
+        )
         self.assertEqual(set(devices.values_list("name", flat=True)), {"leaf1", "leaf2", "spine1"})
         self.assertEqual(Lab.objects.count(), lab_count)
         with self.assertRaises(ValidationError) as context:
