@@ -152,6 +152,41 @@ def _refreshed_members(group):
     return group.members
 
 
+def selected_devices(device_filter, dynamic_group, device_qs, label, user=None, refresh_group=True):  # pylint: disable=too-many-arguments
+    """Return the devices that the sources select, limited to the devices that the user can view.
+
+    The sources need no saved lab. `label` names the lab in the messages. With `refresh_group`, the function writes
+    the member cache of the Dynamic Group. Else it reads the cached members. With no user, it applies no view limit.
+
+    Raises:
+        ValidationError: If a source is not valid, if the sources select no device, or if the user cannot view
+            some devices.
+        RuntimeError: If the refresh finds a group type that Nautobot does not know.
+    """
+    try:
+        validate_json_object(device_filter)
+    except ValidationError as error:
+        raise ValidationError({"device_filter": error.messages}) from error
+    sources = Q(pk__in=device_qs.values("pk"))
+    if device_filter:
+        sources |= Q(pk__in=validate_device_filter(device_filter).qs.values("pk"))
+    if dynamic_group is not None:
+        _check_dynamic_group(dynamic_group)
+        members = _refreshed_members(dynamic_group) if refresh_group else dynamic_group.members
+        sources |= Q(pk__in=members.values("pk"))
+    selected = Device.objects.filter(sources)
+    selected_count = selected.count()
+    if not selected_count:
+        raise ValidationError(EMPTY_SELECTION_MESSAGE.format(lab=label))
+    if user is None:
+        return selected
+    devices = selected.restrict(user, "view")
+    hidden_count = selected_count - devices.count()
+    if hidden_count:
+        raise ValidationError(HIDDEN_DEVICES_MESSAGE.format(count=hidden_count, lab=label))
+    return devices
+
+
 def select_devices(lab, user=None, refresh_group=True):
     """Return the devices that a saved lab selects, limited to the devices that the user can view.
 
@@ -163,25 +198,4 @@ def select_devices(lab, user=None, refresh_group=True):
             some devices.
         RuntimeError: If the refresh finds a group type that Nautobot does not know.
     """
-    try:
-        validate_json_object(lab.device_filter)
-    except ValidationError as error:
-        raise ValidationError({"device_filter": error.messages}) from error
-    sources = Q(pk__in=lab.devices.values("pk"))
-    if lab.device_filter:
-        sources |= Q(pk__in=validate_device_filter(lab.device_filter).qs.values("pk"))
-    if lab.dynamic_group is not None:
-        _check_dynamic_group(lab.dynamic_group)
-        members = _refreshed_members(lab.dynamic_group) if refresh_group else lab.dynamic_group.members
-        sources |= Q(pk__in=members.values("pk"))
-    selected = Device.objects.filter(sources)
-    selected_count = selected.count()
-    if not selected_count:
-        raise ValidationError(EMPTY_SELECTION_MESSAGE.format(lab=lab))
-    if user is None:
-        return selected
-    devices = selected.restrict(user, "view")
-    hidden_count = selected_count - devices.count()
-    if hidden_count:
-        raise ValidationError(HIDDEN_DEVICES_MESSAGE.format(count=hidden_count, lab=lab))
-    return devices
+    return selected_devices(lab.device_filter, lab.dynamic_group, lab.devices.all(), lab, user, refresh_group)
