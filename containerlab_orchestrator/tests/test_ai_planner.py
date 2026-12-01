@@ -249,11 +249,13 @@ class AIPlannerTestCase(TransactionTestCase):
         self.bind_tool(agent, "clab_list_host_images", **registered)
         tools = apps.get_model(AI_MODELS_APP, "AITool").objects
         tools.filter(name="clab_list_labs").update(module="other_app.ai_tools")
-        tools.filter(name="clab_get_lab_inspect").update(kind=self.kinds.JOB, job=lab_job("InspectLab"))
+        tools.filter(name="clab_get_lab_inspect").update(kind=self.kinds.JOB)
+        tools.filter(name="clab_list_unmapped_devices").update(job=lab_job("InspectLab"))
         self.bind_tool(agent, "clab_deploy_lab", kind=self.kinds.JOB, module=LAB_JOBS_MODULE, job=lab_job("DeployLab"))
         self.assertEqual(
             self.planner._refused_bindings(agent),  # pylint: disable=protected-access
-            ["clab_deploy_lab", "clab_get_lab_inspect", "clab_list_host_images", "clab_list_labs"],
+            ["clab_deploy_lab", "clab_get_lab_inspect", "clab_list_host_images", "clab_list_labs"]
+            + ["clab_list_unmapped_devices"],
         )
 
     def test_has_subagents_refuses_an_agent_with_a_subagent(self):
