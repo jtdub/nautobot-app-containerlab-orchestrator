@@ -234,3 +234,45 @@ the run fails after the agent submitted a plan that the Job accepted, the Job ma
 accepted plan and the cause. Run the Job again.
 
 WARNING: The Job Result keeps the request. Do not put a secret in the request.
+
+### Example requests
+
+These requests use the demo data of the development environment. Run `invoke generate-test-data`, and select the
+host `demo-clab`.
+
+| Request | Expected devices |
+| --- | --- |
+| The two spines and the four leafs of Demo DC1. | `dc1-spine1`, `dc1-spine2`, and `dc1-leaf1` to `dc1-leaf4` |
+| All devices at the location Demo DC1. | `dc1-spine1`, `dc1-spine2`, `dc1-leaf1` to `dc1-leaf4`, and `dc1-host1` to `dc1-host4` |
+| The devices of the Dynamic Group "Demo DC1 Arista devices". | `dc1-spine1`, `dc1-spine2`, and `dc1-leaf1` to `dc1-leaf4` |
+| The Linux servers of Demo DC1. | `dc1-host1` to `dc1-host4` |
+| A lab with dc1-spine1 and dc1-leaf1 only. | `dc1-spine1` and `dc1-leaf1` |
+
+The demo data makes the Dynamic Group only when Golden Config is installed. A lab that does not select all
+connected devices gets stub nodes for the other cable peers.
+
+### Usage and budgets
+
+Each run that starts the agent writes one AI Agent Thread. Open **AI Tools > Agents > Agent Threads** to see it. The thread
+gets the status Completed when the agent run ends, and Failed when the run gives an error or reaches the time limit.
+
+Each model call of the run writes one AI Usage Record on the thread, with the input tokens, the output tokens, and
+the model that answered. A fallback model that answers gets the record. Open **AI Tools > Agents > Usage** to see
+the records. The AI usage budgets count these records, so the budget check of the next run includes this run.
+
+The Job log gives a warning, one time for each run, when:
+
+- The model that answered has an ID that is not the name of the agent model or of a fallback model. The records
+  then name the agent model.
+- More than one model of the agent has the name of the model that answered, and the provider type does not tell
+  which. The records then name the first of these models: the agent model, then the fallback models in order.
+- The provider gave no token usage for a call, or gave no input or output token count. The Job writes no record for
+  that call.
+- The Job could not write a record. The run continues.
+- The Job could not save the thread at the end of the run. The thread can then keep the status Running.
+
+If the worker stops the Job at the hard time limit of 660 seconds, the thread keeps the status Running. The **Prune
+Agent Threads** Job does not delete a running thread.
+
+WARNING: A deleted thread also deletes its usage records, and the budgets then do not count them. Delete a running
+thread only when its Job Result has ended.
