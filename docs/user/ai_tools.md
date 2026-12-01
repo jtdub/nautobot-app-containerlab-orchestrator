@@ -229,6 +229,8 @@ If another lab took the planned subnet before the save, the lab gets the next fr
 so.
 
 The run stops after 600 seconds. The `max_iterations` value of the agent limits the model calls. If the agent
-reaches this limit, the Job fails and tells you to make the request more exact or to raise **Max iterations**.
+reaches this limit, the Job fails and tells you to make the request more exact or to raise **Max iterations**. If
+the run fails after the agent submitted a plan that the Job accepted, the Job makes no lab. The failure names the
+accepted plan and the cause. Run the Job again.
 
 WARNING: The Job Result keeps the request. Do not put a secret in the request.
