@@ -856,7 +856,7 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
             args=(outputs.LLMResult(generations=[[outputs.ChatGeneration(message=answer)]]),),
             kwargs={"run_id": run_id},
         )
-        with mock.patch.object(self.planner, "connection", worker_connection):
+        with mock.patch("containerlab_orchestrator.ai_agent_run.connection", worker_connection):
             worker.start()
             worker.join()
         self.assertEqual(closed_on, [worker.ident])
