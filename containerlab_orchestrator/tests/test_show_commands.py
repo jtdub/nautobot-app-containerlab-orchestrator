@@ -1,5 +1,8 @@
 """Tests for the allow list of show commands and the exec helpers."""
 
+import ast
+from pathlib import Path
+
 from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase, override_settings
 
@@ -21,10 +24,58 @@ from containerlab_orchestrator.show_commands import (
 )
 from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
 
+APP_PACKAGE = "containerlab_orchestrator"
+APP_DIR = Path(show_commands.__file__).resolve().parent
+AI_MODELS_PACKAGE = "nautobot_ai_models"
+LAB_CHECK_MODULES = ("show_commands.py",)
+"""The lab check modules that must load with no AI module."""
+
 
 def with_extra_commands(value):
     """Return an override of the app settings with extra_show_commands set to the value."""
     return override_settings(PLUGINS_CONFIG={APP_NAME: {**DEFAULT_SETTINGS, "extra_show_commands": value}})
+
+
+def imported_names(path):
+    """Return the module names that the file imports, with each name of a `from` import as a possible submodule."""
+    names = set()
+    for statement in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(statement, ast.Import):
+            names.update(alias.name for alias in statement.names)
+        elif isinstance(statement, ast.ImportFrom) and statement.module:
+            names.add(statement.module)
+            names.update(f"{statement.module}.{alias.name}" for alias in statement.names)
+    return names
+
+
+def app_module_path(name):
+    """Return the file of the app module with the name, or None if it is not an app module."""
+    parts = name.split(".")
+    if parts[0] != APP_PACKAGE:
+        return None
+    base = APP_DIR.joinpath(*parts[1:])
+    for path in (base.with_suffix(".py"), base / "__init__.py"):
+        if parts[1:] and path.is_file():
+            return path
+    return None
+
+
+class LabCheckImportsTestCase(SimpleTestCase):
+    """Test that the lab check modules load with no AI module."""
+
+    def test_lab_check_modules_import_no_ai_module(self):
+        pending = [APP_DIR / name for name in LAB_CHECK_MODULES]
+        seen = set()
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            names = imported_names(path)
+            with self.subTest(module=path.name):
+                self.assertFalse({name for name in names if name.split(".")[0] == AI_MODELS_PACKAGE})
+            pending.extend(filter(None, map(app_module_path, names)))
+        self.assertIn(APP_DIR / "topology.py", seen)
 
 
 class AllowedCommandsTestCase(SimpleTestCase):

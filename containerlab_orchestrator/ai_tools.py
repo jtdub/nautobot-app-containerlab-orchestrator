@@ -15,6 +15,7 @@ from nautobot.extras.models import DynamicGroup
 from nautobot_ai_models.tools import register_ai_tool
 
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
+from containerlab_orchestrator.constants import TEXT_LIMIT
 from containerlab_orchestrator.mapper import unmapped_devices
 from containerlab_orchestrator.models import ContainerlabHost, Lab
 from containerlab_orchestrator.selection import select_devices, validate_device_filter
@@ -29,9 +30,6 @@ ITEM_LIST_LIMIT = 100
 
 AI_TOOL_READ_TIMEOUT = 30
 """Seconds that the login and the request of a host tool wait for a response."""
-
-TEXT_LIMIT = 20000
-"""The most characters of topology or inspect text that a tool returns."""
 
 NO_LAB_MESSAGE = "No lab with that ID that you can view."
 """The answer for a lab that does not exist or that the user cannot view. It names no lab."""
