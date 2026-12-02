@@ -5,9 +5,8 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
-from containerlab_orchestrator import check_rules
+from containerlab_orchestrator import check_rules, lab_check
 from containerlab_orchestrator.check_rules import PARSERS, linked_ports, node_rows
-from containerlab_orchestrator.lab_check import nos_name
 from containerlab_orchestrator.show_commands import DEFAULT_COMMANDS, ExecResult
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -308,7 +307,7 @@ SRL_PORTS = frozenset({"e1-49", "e1-50", "e1-1"})
 SPINE = peer("spine1", "ethernet-1/1", device="dc1-spine1")
 
 
-def srl_outputs(**changes):
+def srl_outputs(changes):
     """Return an ExecResult for each default SR Linux command: an empty report, or the given check output."""
     data = {command: {} for command in DEFAULT_COMMANDS["srlinux"]}
     for check, value in changes.items():
@@ -361,13 +360,15 @@ class SrlinuxTestCase(SimpleTestCase):
                 self.assertIsInstance(json.loads(recorded(node, SRL_VERSION, "srlinux")), dict)
 
     def test_srlinux_nos_name_maps_e1_1_to_ethernet_1_1(self):
-        self.assertEqual(nos_name("nokia_srlinux", "e1-1"), "ethernet-1/1")
-        self.assertEqual(nos_name("SRL", "e1-49"), "ethernet-1/49")
+        self.assertEqual(lab_check.nos_name("nokia_srlinux", "e1-1"), "ethernet-1/1")
+        self.assertEqual(lab_check.nos_name("SRL", "e1-49"), "ethernet-1/49")
 
     def test_rule_table_gives_each_row_for_srlinux_output(self):
         cabled = intent(interface("ethernet-1/49", SPINE))
         mgmt_only = intent(interface("ethernet-1/49", HOST, mgmt_only=True))
+        enabled = intent(interface("ethernet-1/49", HOST))
         disabled = intent(interface("ethernet-1/49", HOST, enabled=False))
+        down = [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")]
         up = srl_ports("ethernet-1/49")
         bad = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=SRL_LLDP, node="leaf1")
         expected_spine = "Expected dc1-spine1 ethernet-1/1."
@@ -398,16 +399,8 @@ class SrlinuxTestCase(SimpleTestCase):
                     )
                 ],
             ),
-            "interface down": (
-                intent(interface("ethernet-1/49", HOST)),
-                {"interface": srl_ports("ethernet-1/49", oper="down")},
-                [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")],
-            ),
-            "interface not shown": (
-                intent(interface("ethernet-1/49", HOST)),
-                {},
-                [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")],
-            ),
+            "interface down": (enabled, {"interface": srl_ports("ethernet-1/49", oper="down")}, down),
+            "interface not shown": (enabled, {}, down),
             "interface up and disabled": (
                 disabled,
                 {"interface": up},
@@ -455,5 +448,5 @@ class SrlinuxTestCase(SimpleTestCase):
         }
         for case, (node_intent, changes, expected) in cases.items():
             with self.subTest(case=case):
-                rows = rows_of(node_intent, srl_outputs(**changes), SRL_PORTS, "nokia_srlinux")
+                rows = rows_of(node_intent, srl_outputs(changes), SRL_PORTS, "nokia_srlinux")
                 self.assertEqual([(check, result, reason) for check, _, result, reason in rows], expected)
