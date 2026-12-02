@@ -34,6 +34,7 @@ from containerlab_orchestrator.lab_check import (
     lab_intent,
     lab_result,
     live_states,
+    nos_name,
     report,
     skip_reason,
     write_check_report,
@@ -114,6 +115,22 @@ class LiveStateTestCase(SimpleTestCase):
                 with override_settings(PLUGINS_CONFIG={APP_NAME: {"max_check_nodes": value}}):
                     with self.assertRaisesMessage(ImproperlyConfigured, NODE_LIMIT_SETTING_MESSAGE):
                         check_node_limit(lab, 1)
+
+
+class NosNameTestCase(SimpleTestCase):
+    """Test the name of an interface on the node."""
+
+    def test_nos_name_maps_ceos_and_srlinux_names_and_keeps_each_other_name(self):
+        cases = (
+            ("ceos", "eth3", "Ethernet3"),
+            ("Ceos", "Ethernet1", "Ethernet1"),
+            ("srl", "e1-2", "ethernet-1/2"),
+            ("nokia_srlinux", "e1-1-1", "e1-1-1"),
+            ("linux", "eth1", "eth1"),
+        )
+        for kind, container_name, expected in cases:
+            with self.subTest(kind=kind, container_name=container_name):
+                self.assertEqual(nos_name(kind, container_name), expected)
 
 
 class LabResultTestCase(SimpleTestCase):
@@ -217,6 +234,18 @@ class WriteCheckReportTestCase(TestCase):
                 ("spine1", SKIPPED, NO_DEVICE_MESSAGE.format(node="spine1")),
                 ("stub-wan1", SKIPPED, NO_COMMANDS_MESSAGE.format(node="stub-wan1", kind="linux")),
             ],
+        )
+        self.assertEqual(
+            rows[0],
+            {
+                "node": "host1",
+                "check": "",
+                "subject": "host1",
+                "result": SKIPPED,
+                "reason": NO_COMMANDS_MESSAGE.format(node="host1", kind="linux"),
+                "command": "",
+                "return_code": None,
+            },
         )
 
     def test_lab_save_keeps_last_check(self):
@@ -343,6 +372,16 @@ class LabIntentTestCase(TopologyTestCase):
             {"GigabitEthernet0/1", "GigabitEthernet0/2", "GigabitEthernet0/10"},
         )
         self.assertEqual(set(self.interfaces(intent, "nokia1")), {"ethernet-1/1"})
+
+        with self.subTest(case="container name with a host variable marker"):
+            InterfaceMapping.objects.filter(node_mapping=self.nokia_mapping, physical_name="ethernet-1/1").update(
+                container_name="eth${X}"
+            )
+            intent = lab_intent(self.lab, None, self.RUNNING)
+            self.assertEqual(
+                set(self.interfaces(intent, "arista1")), {"GigabitEthernet0/1", "GigabitEthernet0/10", "Ethernet20"}
+            )
+            self.assertEqual(self.interfaces(intent, "nokia1"), {})
 
     def test_lab_intent_marks_stub_and_linux_peers(self):
         intent = lab_intent(self.lab, None, self.RUNNING)

@@ -17,7 +17,7 @@ from containerlab_orchestrator.deploy import lock_lab
 from containerlab_orchestrator.inspection import read_containers
 from containerlab_orchestrator.mapper import resolve_mapping
 from containerlab_orchestrator.show_commands import WRAPPERS
-from containerlab_orchestrator.topology import SRL_KINDS, _node_order, linkable_cables
+from containerlab_orchestrator.topology import SRL_KINDS, _name_problem, _node_order, linkable_cables
 
 CHECKS = ("lldp", "interface", "bgp", "ospf")
 """The checks of each node, in report order."""
@@ -153,11 +153,11 @@ def nos_name(kind, container_name):
 
 
 def _peer_intents(pairs, nodes, running_names, container_names):
-    """Return the peer intent of each linked interface, with the builder rule that a link needs a name on each end."""
+    """Return the peer intent of each linked interface, with the builder rule that a link needs a valid name on each end."""
     peers = {}
     for pair in pairs:
         ends = [pair.local, pair.far] if pair.internal else [pair.local]
-        if any(end not in container_names for end in ends):
+        if any(_name_problem(end, container_names) for end in ends):
             continue
         if not pair.internal:
             peers[pair.local] = {"stub": True, "device": pair.far.parent.name, "interface": pair.far.name}
