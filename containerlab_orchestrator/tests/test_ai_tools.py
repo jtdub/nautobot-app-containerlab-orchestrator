@@ -540,37 +540,48 @@ class RunShowCommandToolTestCase(TestCase):
         return self.ai_tools.clab_run_show_command(lab_id, node, command, user=user or self.alice)
 
     def refusals(self):
-        """Return each refused call as (case, call arguments, expected text)."""
-        ceos_list = ", ".join(allowed_commands("ceos"))
+        """Return each refused call as its case and (lab ID, user, node, command, expected text)."""
+        lab_a, lab_b, alice, admin = str(self.lab_a.pk), str(self.lab_b.pk), self.alice, self.admin
+        version = "show version | json"
         return {
             "config command": (
-                ("leaf1", "configure terminal"),
-                self.ai_tools.REFUSED_COMMAND_MESSAGE.format(node="leaf1", commands=ceos_list),
+                lab_a,
+                alice,
+                "leaf1",
+                "configure terminal",
+                self.ai_tools.REFUSED_COMMAND_MESSAGE.format(
+                    node="leaf1", commands=", ".join(allowed_commands("ceos"))
+                ),
             ),
-            "hidden lab": (("leaf2", "show version | json", self.lab_b), self.ai_tools.NO_LAB_MESSAGE),
-            "not a uuid": (("leaf1", "show version | json", "not-a-uuid"), self.ai_tools.NO_LAB_MESSAGE),
+            "hidden lab": (lab_b, alice, "leaf2", version, self.ai_tools.NO_LAB_MESSAGE),
+            "not a uuid": ("not-a-uuid", alice, "leaf1", version, self.ai_tools.NO_LAB_MESSAGE),
             "not deployed": (
-                ("leaf2", "show version | json", self.lab_b, self.admin),
+                lab_b,
+                admin,
+                "leaf2",
+                version,
                 "Lab lab-b is Built. Show commands run only on a Deployed lab.",
             ),
-            "missing node": (("leaf9", "show version | json"), "Lab lab-a has no node leaf9."),
+            "missing node": (lab_a, alice, "leaf9", version, "Lab lab-a has no node leaf9."),
             "stub node": (
-                ("stub-wan1", "show version | json"),
+                lab_a,
+                alice,
+                "stub-wan1",
+                version,
                 "Node stub-wan1 has kind linux, which has no allowed show commands.",
             ),
             "kind with no wrapper": (
-                ("host1", "show version | json"),
+                lab_a,
+                alice,
+                "host1",
+                version,
                 "Node host1 has kind linux, which has no allowed show commands.",
             ),
         }
 
-    def call_case(self, arguments):
-        """Call the tool with the arguments of one refusal case."""
-        node, command, *rest = arguments
-        lab = rest[0] if rest else None
-        if isinstance(lab, str):
-            return self.ai_tools.clab_run_show_command(lab, node, command, user=self.alice)
-        return self.run_show(node, command, lab, *rest[1:])
+    def call_refusal(self, lab_id, user, node, command, expected):
+        """Call the tool for one refusal case and check its answer."""
+        self.assertEqual(self.ai_tools.clab_run_show_command(lab_id, node, command, user=user), expected)
 
     def test_run_show_command_refuses_a_config_command_and_lists_the_allowed_commands(self):
         expected = self.ai_tools.REFUSED_COMMAND_MESSAGE.format(
@@ -602,9 +613,8 @@ class RunShowCommandToolTestCase(TestCase):
     def test_run_show_command_refuses_a_lab_that_is_not_deployed_a_missing_node_and_a_stub_node(self):
         cases = self.refusals()
         for case in ("not deployed", "missing node", "stub node"):
-            arguments, expected = cases[case]
             with self.subTest(case=case):
-                self.assertEqual(self.call_case(arguments), expected)
+                self.call_refusal(*cases[case])
 
     def test_run_show_command_refuses_a_kind_with_no_wrapper(self):
         self.assertEqual(
@@ -698,7 +708,7 @@ class RunShowCommandToolTestCase(TestCase):
         self.host_client.exec.assert_called_once_with("lab-a", "leaf1", "Cli -p 15 -c 'show ip route vrf all'")
 
     def test_run_show_command_makes_no_host_call_on_a_refusal(self):
-        for case, (arguments, expected) in self.refusals().items():
+        for case, arguments in self.refusals().items():
             with self.subTest(case=case):
-                self.assertEqual(self.call_case(arguments), expected)
+                self.call_refusal(*arguments)
         self.client_class.assert_not_called()
