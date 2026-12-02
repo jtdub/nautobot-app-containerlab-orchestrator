@@ -112,6 +112,9 @@ The default allow list of `nokia_srlinux` and `srl`:
 The kinds `nokia_srlinux` and `srl` share one list. No other kind has a CLI wrapper, so a node of another kind, for
 example `linux`, has no allowed show commands.
 
+NOTE: SR Linux is not tested on a live node. The lab check reads the JSON keys of the show reports of SR Linux
+26.7.2. The test node of that image did not start on the containerlab test host, so the tests use no real output.
+
 WARNING: The tool sends the output of the node to the model provider of the agent. Add only commands with output
 that you can send to that provider.
 
