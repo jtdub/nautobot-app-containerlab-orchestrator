@@ -77,10 +77,55 @@ def _ceos_ospf(data):
     ]
 
 
-PARSERS = {"ceos": {"lldp": _ceos_lldp, "interface": _ceos_interfaces, "bgp": _ceos_bgp, "ospf": _ceos_ospf}}
+def _srlinux_lldp(data):
+    """Return the LLDP neighbors of SR Linux output as (local_port, neighbor_name, neighbor_port) tuples.
+
+    SR Linux leaves out the list of a report that has no entry, so no list means no neighbor.
+    """
+    return [
+        _texts(item["Name"], item["Neighbor System Name"], item["Neighbor Port"])
+        for item in data.get("LLDP-Interface", [])
+    ]
+
+
+def _srlinux_interfaces(data):
+    """Return the (admin_up, oper_up) state of each port of SR Linux output."""
+    states = {}
+    for item in data.get("IfBrief", []):
+        port, admin, oper = _texts(item["Port"], item["Admin State"], item["Oper State"])
+        states[port] = (admin == "enable", oper == "up")
+    return states
+
+
+def _srlinux_bgp(data):
+    """Return the BGP sessions of SR Linux output as (peer, state, admin_down) tuples. The flag "-" marks admin down."""
+    sessions = []
+    for instance in data.get("neighbor summary", []):
+        for item in instance.get("state", []):
+            peer, state, flags = _texts(item["Peer"], item["State"], item["Flags"])
+            sessions.append((peer, state, "-" in flags))
+    return sessions
+
+
+def _srlinux_ospf(data):
+    """Return the OSPF neighbors of SR Linux output as (neighbor_id, interface, state, role) tuples.
+
+    The SR Linux report shows no DR or BDR role, so the role is empty and a 2-Way neighbor passes.
+    """
+    return [
+        (*_texts(item["Rtr Id"], item["Interface-Name"], item["State"]), "")
+        for instance in data.get("instances", [])
+        for item in instance.get("neighbors_brief", [])
+    ]
+
+
+PARSERS = {
+    "ceos": {"lldp": _ceos_lldp, "interface": _ceos_interfaces, "bgp": _ceos_bgp, "ospf": _ceos_ospf},
+    "srlinux": {"lldp": _srlinux_lldp, "interface": _srlinux_interfaces, "bgp": _srlinux_bgp, "ospf": _srlinux_ospf},
+}
 """The parser of each check, by command list. Each parser reads the JSON output of one default command."""
 
-CHECK_COMMANDS = {"ceos": dict(zip(CHECKS, DEFAULT_COMMANDS["ceos"]))}
+CHECK_COMMANDS = {group: dict(zip(CHECKS, DEFAULT_COMMANDS[group])) for group in PARSERS}
 """The default command of each check, by command list."""
 
 

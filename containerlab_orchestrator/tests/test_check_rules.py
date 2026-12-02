@@ -1,4 +1,4 @@
-"""Tests for the rule table of a lab check and the ceos output parsers."""
+"""Tests for the rule table of a lab check and the ceos and SR Linux output parsers."""
 
 import json
 from pathlib import Path
@@ -7,6 +7,7 @@ from django.test import SimpleTestCase
 
 from containerlab_orchestrator import check_rules
 from containerlab_orchestrator.check_rules import PARSERS, linked_ports, node_rows
+from containerlab_orchestrator.lab_check import nos_name
 from containerlab_orchestrator.show_commands import DEFAULT_COMMANDS, ExecResult
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -16,10 +17,10 @@ EMPTY_OUTPUTS = {LLDP: {"lldpNeighbors": []}, INTERFACES: {"interfaceStatuses": 
 EMPTY_OUTPUTS.update({OSPF: {"vrfs": {}}, VERSION: {}})
 
 
-def recorded(node, command):
-    """Return the recorded stdout of the ceos command on the node."""
-    words = command.removesuffix(" | json").replace(" ", "_")
-    return (FIXTURES / f"ceos_{node}_{words}.json").read_text(encoding="utf-8")
+def recorded(node, command, group="ceos"):
+    """Return the recorded stdout of the command of the command list on the node."""
+    words = command.removesuffix(" | json").removesuffix(" | as json").replace(" ", "_")
+    return (FIXTURES / f"{group}_{node}_{words}.json").read_text(encoding="utf-8")
 
 
 def recorded_outputs(node):
@@ -79,11 +80,11 @@ def ospf_entry(router_id, state, dr_state):
     return {"routerId": router_id, "interfaceName": "Ethernet49", "adjacencyState": state, "drState": dr_state}
 
 
-def rows_of(intent_node, node_outputs, ports=frozenset({"eth49", "eth50", "eth1"})):
+def rows_of(intent_node, node_outputs, ports=frozenset({"eth49", "eth50", "eth1"}), kind="ceos"):
     """Return the rows of leaf1, as (check, subject, result, reason) tuples."""
     return [
         (row["check"], row["subject"], row["result"], row["reason"])
-        for row in node_rows("leaf1", "ceos", intent_node, node_outputs, ports)
+        for row in node_rows("leaf1", kind, intent_node, node_outputs, ports)
     ]
 
 
@@ -299,3 +300,160 @@ class LinkedPortsTestCase(SimpleTestCase):
         )
         self.assertEqual(linked_ports("[not, a, topology"), {})
         self.assertEqual(linked_ports(""), {})
+
+
+SRL_LLDP, SRL_INTERFACES, SRL_BGP, SRL_OSPF, SRL_VERSION = DEFAULT_COMMANDS["srlinux"]
+SRL_COMMANDS = {"lldp": SRL_LLDP, "interface": SRL_INTERFACES, "bgp": SRL_BGP, "ospf": SRL_OSPF}
+SRL_PORTS = frozenset({"e1-49", "e1-50", "e1-1"})
+SPINE = peer("spine1", "ethernet-1/1", device="dc1-spine1")
+
+
+def srl_outputs(**changes):
+    """Return an ExecResult for each default SR Linux command: an empty report, or the given check output."""
+    data = {command: {} for command in DEFAULT_COMMANDS["srlinux"]}
+    for check, value in changes.items():
+        data[SRL_COMMANDS[check]] = value
+    return {command: ExecResult(0, json.dumps(value), "") for command, value in data.items()}
+
+
+def srl_lldp(*neighbors):
+    """Return SR Linux LLDP neighbor output with the (port, system name, neighbor port) neighbors."""
+    return {
+        "LLDP-Interface": [
+            {"Name": port, "Neighbor": "00:00:5E:00:53:01", "Neighbor System Name": name, "Neighbor Port": far}
+            for port, name, far in neighbors
+        ]
+    }
+
+
+def srl_ports(*ports, oper="up"):
+    """Return SR Linux interface brief output with the ports, each admin enabled and in the oper state."""
+    return {"IfBrief": [{"Port": port, "Admin State": "enable", "Oper State": oper} for port in ports]}
+
+
+def srl_bgp(*sessions):
+    """Return SR Linux BGP neighbor output with the (peer, state, flags) sessions."""
+    state = [{"Net-Inst": "default", "Peer": ip, "Flags": flags, "State": value} for ip, value, flags in sessions]
+    return {"neighbor summary": [{"network-instance": "default", "state": state}]}
+
+
+def srl_ospf(*neighbors):
+    """Return SR Linux OSPF neighbor output with the (router ID, state) neighbors on ethernet-1/49.0."""
+    brief = [{"Interface-Name": "ethernet-1/49.0", "Rtr Id": rtr, "State": state, "Pri": 1} for rtr, state in neighbors]
+    return {"instances": [{"netinst": "default", "name": "main", "neighbors_brief": brief}]}
+
+
+class SrlinuxTestCase(SimpleTestCase):
+    """Test the SR Linux parsers and the rule table for SR Linux output."""
+
+    def test_srlinux_parsers_read_the_recorded_output(self):
+        parsers = PARSERS["srlinux"]
+        for node, far in (("srl1", "srl2"), ("srl2", "srl1")):
+            with self.subTest(node=node):
+                read = {
+                    check: json.loads(recorded(node, command, "srlinux")) for check, command in SRL_COMMANDS.items()
+                }
+                self.assertEqual(parsers["lldp"](read["lldp"]), [("ethernet-1/1", far, "ethernet-1/1")])
+                self.assertEqual(parsers["interface"](read["interface"])["ethernet-1/1"], (True, True))
+                self.assertEqual(parsers["interface"](read["interface"])["ethernet-1/2"], (False, False))
+                self.assertEqual([state for _, state, _ in parsers["bgp"](read["bgp"])], ["established"])
+                self.assertEqual([state for _, _, state, _ in parsers["ospf"](read["ospf"])], ["full"])
+                self.assertIsInstance(json.loads(recorded(node, SRL_VERSION, "srlinux")), dict)
+
+    def test_srlinux_nos_name_maps_e1_1_to_ethernet_1_1(self):
+        self.assertEqual(nos_name("nokia_srlinux", "e1-1"), "ethernet-1/1")
+        self.assertEqual(nos_name("SRL", "e1-49"), "ethernet-1/49")
+
+    def test_rule_table_gives_each_row_for_srlinux_output(self):
+        cabled = intent(interface("ethernet-1/49", SPINE))
+        mgmt_only = intent(interface("ethernet-1/49", HOST, mgmt_only=True))
+        disabled = intent(interface("ethernet-1/49", HOST, enabled=False))
+        up = srl_ports("ethernet-1/49")
+        bad = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=SRL_LLDP, node="leaf1")
+        expected_spine = "Expected dc1-spine1 ethernet-1/1."
+        cases = {
+            "lldp pass": (
+                cabled,
+                {"lldp": srl_lldp(("ethernet-1/49", "DC1-Spine1.lab", "ethernet-1/1")), "interface": up},
+                [("lldp", "pass", ""), ("interface", "pass", "")],
+            ),
+            "lldp other neighbor": (
+                cabled,
+                {"lldp": srl_lldp(("ethernet-1/49", "spine2", "ethernet-1/1")), "interface": up},
+                [("lldp", "fail", f"{expected_spine} Found spine2 ethernet-1/1."), ("interface", "pass", "")],
+            ),
+            "lldp no neighbor": (
+                cabled,
+                {"interface": up},
+                [("lldp", "fail", f"{expected_spine} Found no neighbor."), ("interface", "pass", "")],
+            ),
+            "lldp no cable": (
+                intent(),
+                {"lldp": srl_lldp(("ethernet-1/49", "spine1", "ethernet-1/1"), ("mgmt0", "spine1", "mgmt0"))},
+                [
+                    (
+                        "lldp",
+                        "fail",
+                        "Neighbor spine1 ethernet-1/1 is on ethernet-1/49. Nautobot has no cable on ethernet-1/49.",
+                    )
+                ],
+            ),
+            "interface down": (
+                intent(interface("ethernet-1/49", HOST)),
+                {"interface": srl_ports("ethernet-1/49", oper="down")},
+                [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")],
+            ),
+            "interface not shown": (
+                intent(interface("ethernet-1/49", HOST)),
+                {},
+                [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")],
+            ),
+            "interface up and disabled": (
+                disabled,
+                {"interface": up},
+                [("interface", "fail", "ethernet-1/49 is up. Nautobot has it disabled.")],
+            ),
+            "interface down and disabled": (
+                disabled,
+                {"interface": srl_ports("ethernet-1/49", oper="down")},
+                [("interface", "pass", "")],
+            ),
+            "interface mgmt only": (mgmt_only, {"interface": up}, []),
+            "bgp": (
+                intent(),
+                {
+                    "bgp": srl_bgp(
+                        ("10.0.0.1", "established", "S"), ("10.0.0.3", "active", "S"), ("10.0.0.5", "idle", "-S")
+                    )
+                },
+                [
+                    ("bgp", "pass", ""),
+                    ("bgp", "fail", "BGP peer 10.0.0.3 is active."),
+                    ("bgp", "skipped", "BGP peer 10.0.0.5 is admin down."),
+                ],
+            ),
+            "ospf": (
+                intent(),
+                {"ospf": srl_ospf(("10.255.0.2", "full"), ("10.255.0.3", "init"), ("10.255.0.4", "two-way"))},
+                [
+                    ("ospf", "pass", ""),
+                    ("ospf", "fail", "OSPF neighbor 10.255.0.3 on ethernet-1/49.0 is init."),
+                    ("ospf", "pass", ""),
+                ],
+            ),
+            "null system name": (
+                intent(),
+                {"lldp": srl_lldp(("ethernet-1/49", None, "ethernet-1/1"))},
+                [("lldp", "error", bad)],
+            ),
+            "missing key": (
+                intent(),
+                {"lldp": {"LLDP-Interface": [{"Name": "ethernet-1/49"}]}},
+                [("lldp", "error", bad)],
+            ),
+            "wrong shape": (intent(), {"lldp": {"LLDP-Interface": 5}}, [("lldp", "error", bad)]),
+        }
+        for case, (node_intent, changes, expected) in cases.items():
+            with self.subTest(case=case):
+                rows = rows_of(node_intent, srl_outputs(**changes), SRL_PORTS, "nokia_srlinux")
+                self.assertEqual([(check, result, reason) for check, _, result, reason in rows], expected)

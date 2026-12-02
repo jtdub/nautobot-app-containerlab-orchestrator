@@ -1,0 +1,13 @@
+{
+  "LLDP-Interface": [
+    {
+      "Name": "ethernet-1/1",
+      "Neighbor": "00:00:5E:00:53:02",
+      "Neighbor System Name": "srl2",
+      "Neighbor Chassis ID": "00:00:5E:00:53:02",
+      "Neighbor First Message": "2 minutes ago",
+      "Neighbor Last Update": "now",
+      "Neighbor Port": "ethernet-1/1"
+    }
+  ]
+}
