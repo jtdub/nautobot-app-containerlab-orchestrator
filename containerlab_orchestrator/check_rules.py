@@ -1,0 +1,221 @@
+"""The rule table of a lab check, and the parsers of the show output of each kind.
+
+Fixed rules give each check row its result, so each run gives the same result. This module imports no AI module.
+"""
+
+import json
+from functools import partial
+
+from containerlab_orchestrator.graph import _endpoint, _yaml_links
+from containerlab_orchestrator.lab_check import CHECKS, ERROR, FAIL, PASS, SKIPPED, nos_name
+from containerlab_orchestrator.show_commands import DEFAULT_COMMANDS, KIND_GROUPS
+
+COMMAND_ERROR_MESSAGE = "Command {command} on node {node} gave return code {code}."
+"""The reason of an error row for a command with a return code that is not 0."""
+
+UNREADABLE_OUTPUT_MESSAGE = "Command {command} on node {node} gave output that the check cannot read."
+"""The reason of an error row for output that is not JSON of the expected shape."""
+
+LLDP_EXPECTED_MESSAGE = "Expected {peer} {peer_port}. Found {found}."
+LLDP_NO_CABLE_MESSAGE = "Neighbor {name} {port} is on {local}. Nautobot has no cable on {local}."
+NO_NEIGHBOR_TEXT = "no neighbor"
+INTERFACE_DOWN_MESSAGE = "{port} is down. Nautobot has it enabled."
+INTERFACE_UP_MESSAGE = "{port} is up. Nautobot has it disabled."
+BGP_ADMIN_DOWN_MESSAGE = "BGP peer {peer} is admin down."
+BGP_STATE_MESSAGE = "BGP peer {peer} is {state}."
+OSPF_STATE_MESSAGE = "OSPF neighbor {id} on {interface} is {state}."
+
+BGP_ESTABLISHED = "established"
+OSPF_FULL = "full"
+OSPF_TWO_WAY = ("2way", "2ways", "twoway")
+"""The spellings of the OSPF 2-Way state, in lowercase with no dash and no space."""
+
+DR_ROLES = ("dr", "bdr")
+
+
+def _ceos_lldp(data):
+    """Return the LLDP neighbors of ceos output as (local_port, neighbor_name, neighbor_port) tuples."""
+    return [(item["port"], item["neighborDevice"], item["neighborPort"]) for item in data["lldpNeighbors"]]
+
+
+def _ceos_interfaces(data):
+    """Return the (admin_up, oper_up) state of each port of ceos output."""
+    return {
+        port: (status["linkStatus"] != "disabled", status["lineProtocolStatus"] == "up")
+        for port, status in data["interfaceStatuses"].items()
+    }
+
+
+def _ceos_bgp(data):
+    """Return the BGP sessions of the default VRF of ceos output as (peer, state, admin_down) tuples."""
+    peers = data["vrfs"].get("default", {}).get("peers", {})
+    return [
+        (peer, item["peerState"], item["peerState"] == "Idle" and item.get("peerStateIdleReason") == "Admin")
+        for peer, item in peers.items()
+    ]
+
+
+def _ceos_ospf(data):
+    """Return the OSPF neighbors of the default VRF of ceos output as (neighbor_id, interface, state, role) tuples."""
+    instances = data["vrfs"].get("default", {}).get("instList", {})
+    return [
+        (item["routerId"], item["interfaceName"], item["adjacencyState"], item["drState"])
+        for instance in instances.values()
+        for item in instance["ospfNeighborEntries"]
+    ]
+
+
+PARSERS = {
+    "ceos": {"lldp": _ceos_lldp, "interface": _ceos_interfaces, "bgp": _ceos_bgp, "ospf": _ceos_ospf},
+}
+"""The parser of each check, by command list. Each parser reads the JSON output of one default command."""
+
+CHECK_COMMANDS = {"ceos": dict(zip(CHECKS, DEFAULT_COMMANDS["ceos"]))}
+"""The default command of each check, by command list."""
+
+
+def linked_ports(topology_yaml):
+    """Return the container ports of each node that are an endpoint of a link in the topology YAML.
+
+    A YAML that the app cannot read gives no ports.
+    """
+    ports = {}
+    for item in _yaml_links(topology_yaml) or []:
+        endpoints = item.get("endpoints") if isinstance(item, dict) else None
+        for node, port in filter(None, map(_endpoint, endpoints if isinstance(endpoints, list) else [])):
+            ports.setdefault(node, set()).add(port)
+    return ports
+
+
+def _row(base, subject, result, reason):
+    """Return a check row: the node, check, command, and return code of the base, with the subject and result."""
+    return {**base, "subject": subject, "result": result, "reason": reason}
+
+
+def _short_name(name):
+    """Return the name in lowercase, with any domain after the first dot removed."""
+    return name.split(".", 1)[0].lower()
+
+
+def _cable_lldp_row(row, interface, seen):
+    """Return the LLDP row of a cable to a checkable peer, from the (name, port) neighbors on the local port."""
+    peer, local = interface["peer"], interface["nos_name"]
+    names = {_short_name(peer["node"]), _short_name(peer["device"])}
+    if any(_short_name(name) in names and port.lower() == peer["nos_name"].lower() for name, port in seen):
+        return row(local, PASS, "")
+    text = ", ".join(f"{name} {port}" for name, port in seen) or NO_NEIGHBOR_TEXT
+    return row(local, FAIL, LLDP_EXPECTED_MESSAGE.format(peer=peer["device"], peer_port=peer["nos_name"], found=text))
+
+
+def _lldp_rows(row, neighbors, interfaces, linked_nos_names):
+    """Return the LLDP rows: one for each cable to a checkable peer, and one for each neighbor on an uncabled port."""
+    found = {}
+    for local, name, port in neighbors:
+        found.setdefault(local.lower(), []).append((name, port))
+    rows = [
+        _cable_lldp_row(row, interface, found.get(interface["nos_name"].lower(), []))
+        for interface in interfaces
+        if interface["peer"].get("checkable")
+    ]
+    cabled = {interface["nos_name"].lower() for interface in interfaces}
+    for local in sorted(linked_nos_names, key=lambda port: (len(port), port)):
+        if local.lower() not in cabled:
+            rows.extend(
+                row(local, FAIL, LLDP_NO_CABLE_MESSAGE.format(name=name, port=port, local=local))
+                for name, port in found.get(local.lower(), [])
+            )
+    return rows
+
+
+def _interface_rows(row, states, interfaces):
+    """Return one row for each linked interface that is not management-only."""
+    rows = []
+    for interface in interfaces:
+        if interface["mgmt_only"]:
+            continue
+        port = interface["nos_name"]
+        oper_up = states.get(port, (False, False))[1]
+        if interface["enabled"] and not oper_up:
+            rows.append(row(port, FAIL, INTERFACE_DOWN_MESSAGE.format(port=port)))
+        elif oper_up and not interface["enabled"]:
+            rows.append(row(port, FAIL, INTERFACE_UP_MESSAGE.format(port=port)))
+        else:
+            rows.append(row(port, PASS, ""))
+    return rows
+
+
+def _bgp_rows(row, sessions):
+    """Return one row for each BGP session: pass when Established, skipped when admin down, else fail."""
+    rows = []
+    for peer, state, admin_down in sessions:
+        if admin_down:
+            rows.append(row(peer, SKIPPED, BGP_ADMIN_DOWN_MESSAGE.format(peer=peer)))
+        elif state.lower() == BGP_ESTABLISHED:
+            rows.append(row(peer, PASS, ""))
+        else:
+            rows.append(row(peer, FAIL, BGP_STATE_MESSAGE.format(peer=peer, state=state)))
+    return rows
+
+
+def _ospf_rows(row, neighbors):
+    """Return one row for each OSPF neighbor: pass when Full, or 2-Way with a neighbor that is not DR or BDR."""
+    rows = []
+    for neighbor_id, interface, state, role in neighbors:
+        normal_state = state.lower().replace("-", "").replace(" ", "")
+        if normal_state == OSPF_FULL or (normal_state in OSPF_TWO_WAY and role.lower() not in DR_ROLES):
+            rows.append(row(neighbor_id, PASS, ""))
+        else:
+            rows.append(
+                row(neighbor_id, FAIL, OSPF_STATE_MESSAGE.format(id=neighbor_id, interface=interface, state=state))
+            )
+    return rows
+
+
+def _parsed(node, command, output, parser):
+    """Return the parsed output, or the reason of the error row and the return code.
+
+    Returns:
+        A (parsed, reason, return_code) tuple. `parsed` is None when `reason` is set.
+    """
+    if isinstance(output, str):
+        return None, output, None
+    if output.return_code != 0:
+        return (
+            None,
+            COMMAND_ERROR_MESSAGE.format(command=command, node=node, code=output.return_code),
+            output.return_code,
+        )
+    try:
+        return parser(json.loads(output.stdout)), "", output.return_code
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None, UNREADABLE_OUTPUT_MESSAGE.format(command=command, node=node), output.return_code
+
+
+def node_rows(node, kind, intent_node, outputs, ports):
+    """Return the check rows of one node, in check order.
+
+    Args:
+        node: The node name.
+        kind: The containerlab kind of the node.
+        intent_node: The intent of the node, as `lab_check.lab_intent` gives it.
+        outputs: The ExecResult or the error text of each default command of the kind.
+        ports: The container ports of the node that are an endpoint of a link in the stored topology.
+    """
+    group = KIND_GROUPS.get(kind.lower())
+    linked_nos_names = {nos_name(kind, port) for port in ports}
+    interfaces = intent_node["interfaces"]
+    rows = []
+    for check, command in CHECK_COMMANDS.get(group, {}).items():
+        parsed, reason, return_code = _parsed(node, command, outputs[command], PARSERS[group][check])
+        row = partial(_row, {"node": node, "check": check, "command": command, "return_code": return_code})
+        if reason:
+            rows.append(row(node, ERROR, reason))
+        elif check == "lldp":
+            rows.extend(_lldp_rows(row, parsed, interfaces, linked_nos_names))
+        elif check == "interface":
+            rows.extend(_interface_rows(row, parsed, interfaces))
+        elif check == "bgp":
+            rows.extend(_bgp_rows(row, parsed))
+        else:
+            rows.extend(_ospf_rows(row, parsed))
+    return rows

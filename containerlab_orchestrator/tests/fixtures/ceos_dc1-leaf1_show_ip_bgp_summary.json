@@ -1,0 +1,19 @@
+{
+  "vrfs": {
+    "default": {
+      "asn": "65101",
+      "peers": {
+        "10.1.0.0": {
+          "asn": "65000",
+          "peerState": "Established"
+        },
+        "10.1.0.8": {
+          "asn": "65000",
+          "peerState": "Established"
+        }
+      },
+      "routerId": "10.0.0.11",
+      "vrf": "default"
+    }
+  }
+}

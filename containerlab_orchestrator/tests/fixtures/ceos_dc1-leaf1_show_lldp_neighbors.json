@@ -1,0 +1,26 @@
+{
+  "lldpNeighbors": [
+    {
+      "neighborDevice": "dc1-spine1",
+      "neighborPort": "Ethernet1",
+      "port": "Ethernet49",
+      "ttl": 120
+    },
+    {
+      "neighborDevice": "dc1-spine2",
+      "neighborPort": "Ethernet1",
+      "port": "Ethernet50",
+      "ttl": 120
+    },
+    {
+      "neighborDevice": "dc1-spine1",
+      "neighborPort": "Management0",
+      "port": "Management0",
+      "ttl": 120
+    }
+  ],
+  "tablesAgeOuts": 0,
+  "tablesDeletes": 0,
+  "tablesDrops": 0,
+  "tablesInserts": 3
+}

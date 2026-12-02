@@ -1,0 +1,39 @@
+{
+  "interfaceStatuses": {
+    "Ethernet1": {
+      "description": "",
+      "duplex": "duplexFull",
+      "interfaceType": "EbraTestPhyPort",
+      "lineProtocolStatus": "up",
+      "linkStatus": "connected"
+    },
+    "Ethernet2": {
+      "description": "",
+      "duplex": "duplexFull",
+      "interfaceType": "EbraTestPhyPort",
+      "lineProtocolStatus": "down",
+      "linkStatus": "notconnect"
+    },
+    "Ethernet49": {
+      "description": "",
+      "duplex": "duplexFull",
+      "interfaceType": "EbraTestPhyPort",
+      "lineProtocolStatus": "up",
+      "linkStatus": "connected"
+    },
+    "Ethernet50": {
+      "description": "",
+      "duplex": "duplexFull",
+      "interfaceType": "EbraTestPhyPort",
+      "lineProtocolStatus": "up",
+      "linkStatus": "connected"
+    },
+    "Management0": {
+      "description": "",
+      "duplex": "duplexFull",
+      "interfaceType": "EbraTestPhyPort",
+      "lineProtocolStatus": "up",
+      "linkStatus": "connected"
+    }
+  }
+}
