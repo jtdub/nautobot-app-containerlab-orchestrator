@@ -15,7 +15,7 @@ from containerlab_orchestrator.show_commands import WRAPPERS
 CHECKS = ("lldp", "interface", "bgp", "ospf")
 """The checks of each node, in report order."""
 
-PASS = "pass"
+PASS = "pass"  # noqa: S105
 FAIL = "fail"
 SKIPPED = "skipped"
 ERROR = "error"

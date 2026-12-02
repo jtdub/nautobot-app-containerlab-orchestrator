@@ -17,6 +17,7 @@ from nautobot_ai_models.tools import register_ai_tool
 from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
 from containerlab_orchestrator.constants import TEXT_LIMIT
+from containerlab_orchestrator.lab_check import NO_COMMANDS_MESSAGE, NO_NODE_MESSAGE, NOT_DEPLOYED_MESSAGE
 from containerlab_orchestrator.mapper import unmapped_devices
 from containerlab_orchestrator.models import ContainerlabHost, Lab
 from containerlab_orchestrator.selection import select_devices, validate_device_filter
@@ -50,15 +51,6 @@ NO_TOPOLOGY_MESSAGE = "Lab {lab} has no topology. Run Build Lab Topology."
 
 NO_INSPECT_MESSAGE = "Lab {lab} has no inspect result. Run Inspect Lab."
 """The answer for a lab with no inspect result."""
-
-NOT_DEPLOYED_MESSAGE = "Lab {lab} is {status}. Show commands run only on a Deployed lab."
-"""The answer for a show command on a lab that is not Deployed."""
-
-NO_NODE_MESSAGE = "Lab {lab} has no node {node}."
-"""The answer for a show command on a node that the lab does not have."""
-
-NO_COMMANDS_MESSAGE = "Node {node} has kind {kind}, which has no allowed show commands."
-"""The answer for a show command on a stub node or on a node of a kind with no CLI wrapper."""
 
 REFUSED_COMMAND_MESSAGE = "The command is not allowed on node {node}. Allowed commands: {commands}."
 """The answer for a command that is not on the allow list of the node kind."""
