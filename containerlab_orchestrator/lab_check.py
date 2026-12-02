@@ -67,6 +67,11 @@ SRL_PORT = re.compile(r"e(\d+)-(\d+)")
 """An SR Linux container interface name eA-B, which the node calls ethernet-A/B."""
 
 
+def _has_commands(node):
+    """Return True if the kind of the node has a CLI wrapper."""
+    return node.kind.lower() in WRAPPERS
+
+
 def skip_reason(node, running_names):
     """Return the reason that the node is not checkable, or "" for a checkable node.
 
@@ -80,7 +85,7 @@ def skip_reason(node, running_names):
         return NO_COMMANDS_MESSAGE.format(node=node.node_name, kind=node.kind)
     if node.device_id is None:
         return NO_DEVICE_MESSAGE.format(node=node.node_name)
-    if node.kind.lower() not in WRAPPERS:
+    if not _has_commands(node):
         return NO_COMMANDS_MESSAGE.format(node=node.node_name, kind=node.kind)
     if node.node_name not in running_names:
         return NOT_RUNNING_MESSAGE.format(node=node.node_name)
@@ -147,12 +152,7 @@ def nos_name(kind, container_name):
     return container_name
 
 
-def _has_commands(node):
-    """Return True if the kind of the node has a CLI wrapper."""
-    return node.kind.lower() in WRAPPERS
-
-
-def _cable_peers(pairs, nodes, stub_names, container_names):
+def _peer_intents(pairs, nodes, stub_names, container_names):
     """Return the peer intent of each linked interface, with the builder rule that a link needs a name on each end."""
     peers = {}
     for pair in pairs:
@@ -192,7 +192,7 @@ def lab_intent(lab, user):
     stub_names, _ = _node_names(devices, list(_stub_links(pairs, container_names, [])))
     linked = {end for pair in pairs for end in (pair.local, pair.far)}
     peers = {interface: {"hidden": True} for interface in container_names.keys() - linked}
-    peers.update(_cable_peers(pairs, nodes, stub_names, container_names))
+    peers.update(_peer_intents(pairs, nodes, stub_names, container_names))
     intent = {
         node.node_name: {"node": node.node_name, "device": node.device.name, "kind": node.kind, "interfaces": []}
         for node in sorted(nodes.values(), key=lambda node: node.node_name)
