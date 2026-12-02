@@ -33,24 +33,36 @@ OSPF_TWO_WAY = ("2way", "2ways", "twoway")
 DR_ROLES = ("dr", "bdr")
 
 
+def _texts(*values):
+    """Return the values when each is a string.
+
+    Raises:
+        TypeError: If a value is not a string, so that the output gives an error row.
+    """
+    if not all(isinstance(value, str) for value in values):
+        raise TypeError("The output has a value that is not text.")
+    return values
+
+
 def _ceos_lldp(data):
     """Return the LLDP neighbors of ceos output as (local_port, neighbor_name, neighbor_port) tuples."""
-    return [(item["port"], item["neighborDevice"], item["neighborPort"]) for item in data["lldpNeighbors"]]
+    return [_texts(item["port"], item["neighborDevice"], item["neighborPort"]) for item in data["lldpNeighbors"]]
 
 
 def _ceos_interfaces(data):
     """Return the (admin_up, oper_up) state of each port of ceos output."""
-    return {
-        port: (status["linkStatus"] != "disabled", status["lineProtocolStatus"] == "up")
-        for port, status in data["interfaceStatuses"].items()
-    }
+    states = {}
+    for port, status in data["interfaceStatuses"].items():
+        _, link, protocol = _texts(port, status["linkStatus"], status["lineProtocolStatus"])
+        states[port] = (link != "disabled", protocol == "up")
+    return states
 
 
 def _ceos_bgp(data):
     """Return the BGP sessions of the default VRF of ceos output as (peer, state, admin_down) tuples."""
     peers = data["vrfs"].get("default", {}).get("peers", {})
     return [
-        (peer, item["peerState"], item["peerState"] == "Idle" and item.get("peerStateIdleReason") == "Admin")
+        (*_texts(peer, item["peerState"]), item["peerState"] == "Idle" and item.get("peerStateIdleReason") == "Admin")
         for peer, item in peers.items()
     ]
 
@@ -59,7 +71,7 @@ def _ceos_ospf(data):
     """Return the OSPF neighbors of the default VRF of ceos output as (neighbor_id, interface, state, role) tuples."""
     instances = data["vrfs"].get("default", {}).get("instList", {})
     return [
-        (item["routerId"], item["interfaceName"], item["adjacencyState"], item["drState"])
+        _texts(item["routerId"], item["interfaceName"], item["adjacencyState"], item["drState"])
         for instance in instances.values()
         for item in instance["ospfNeighborEntries"]
     ]
@@ -160,7 +172,7 @@ def _parsed(node, command, output, parser):
         A (parsed, reason, return_code) tuple. `parsed` is None when `reason` is set.
     """
     if isinstance(output, str):
-        return None, output, None
+        return None, output or UNREADABLE_OUTPUT_MESSAGE.format(command=command, node=node), None
     code = output.return_code
     if code != 0:
         return None, COMMAND_ERROR_MESSAGE.format(command=command, node=node, code=code), code

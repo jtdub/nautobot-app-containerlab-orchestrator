@@ -147,7 +147,9 @@ class LldpRulesTestCase(SimpleTestCase):
             interface("Ethernet49", {"stub": True, "device": "wan1", "interface": "Gi0/1"}),
             interface("Ethernet50", {"hidden": True}),
         )
-        rows = rows_of(node_intent, outputs(interface=statuses("Ethernet1", "Ethernet49", "Ethernet50")))
+        ports = ("Ethernet1", "Ethernet49", "Ethernet50")
+        lldp = {"lldpNeighbors": [neighbor(port, "spine9", "Ethernet9") for port in ports]}
+        rows = rows_of(node_intent, outputs(lldp=lldp, interface=statuses(*ports)))
         self.assertEqual({row[0] for row in rows}, {"interface"})
 
 
@@ -219,26 +221,47 @@ class CommandErrorTestCase(SimpleTestCase):
 
     def test_command_error_gives_one_error_row(self):
         node_intent = intent(interface("Ethernet49", peer("spine1", "Ethernet1")))
-        unreadable = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=LLDP, node="leaf1")
+        bad = check_rules.UNREADABLE_OUTPUT_MESSAGE.format
+        null_neighbor = {"lldpNeighbors": [neighbor("Ethernet49", None, "Ethernet1")]}
         cases = {
-            "error text": ("Host h: no answer in time.", "Host h: no answer in time.", None),
+            "error text": (LLDP, "Host h: no answer in time.", "Host h: no answer in time.", None),
+            "empty error text": (LLDP, "", bad(command=LLDP, node="leaf1"), None),
             "return code": (
+                LLDP,
                 ExecResult(1, "", "% Invalid"),
                 check_rules.COMMAND_ERROR_MESSAGE.format(command=LLDP, node="leaf1", code=1),
                 1,
             ),
-            "not JSON": (ExecResult(0, "Port Neighbor", ""), unreadable, 0),
-            "wrong shape": (ExecResult(0, '{"lldpNeighbors": 5}', ""), unreadable, 0),
-            "missing key": (ExecResult(0, '{"lldpNeighbors": [{"port": "Ethernet49"}]}', ""), unreadable, 0),
+            "not JSON": (LLDP, ExecResult(0, "Port Neighbor", ""), bad(command=LLDP, node="leaf1"), 0),
+            "wrong shape": (LLDP, ExecResult(0, '{"lldpNeighbors": 5}', ""), bad(command=LLDP, node="leaf1"), 0),
+            "missing key": (
+                LLDP,
+                ExecResult(0, '{"lldpNeighbors": [{"port": "Ethernet49"}]}', ""),
+                bad(command=LLDP, node="leaf1"),
+                0,
+            ),
+            "null LLDP neighbor": (
+                LLDP,
+                ExecResult(0, json.dumps(null_neighbor), ""),
+                bad(command=LLDP, node="leaf1"),
+                0,
+            ),
+            "null BGP state": (
+                BGP,
+                ExecResult(0, json.dumps(bgp({"10.1.0.0": {"peerState": None}})), ""),
+                bad(command=BGP, node="leaf1"),
+                0,
+            ),
         }
-        for case, (output, reason, code) in cases.items():
+        for case, (command, output, reason, code) in cases.items():
             with self.subTest(case=case):
-                node_outputs = {**outputs(interface=statuses("Ethernet49")), LLDP: output}
+                node_outputs = {**outputs(interface=statuses("Ethernet49")), command: output}
                 rows = node_rows("leaf1", "ceos", node_intent, node_outputs, {"eth49"})
-                expected = {"node": "leaf1", "check": "lldp", "subject": "leaf1", "result": "error", "reason": reason}
+                check = "lldp" if command == LLDP else "bgp"
+                expected = {"node": "leaf1", "check": check, "subject": "leaf1", "result": "error", "reason": reason}
                 self.assertEqual(
-                    [row for row in rows if row["check"] == "lldp"],
-                    [{**expected, "command": LLDP, "return_code": code}],
+                    [row for row in rows if row["check"] == check],
+                    [{**expected, "command": command, "return_code": code}],
                 )
 
 
