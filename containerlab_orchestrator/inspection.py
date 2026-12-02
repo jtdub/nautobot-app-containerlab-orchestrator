@@ -237,8 +237,8 @@ def write_inspect(lab, statuses, read, skip_unchanged=False):
             warnings.append(NOT_RUNNING_WARNING.format(lab=lab, nodes=", ".join(not_running)))
         if new_status:
             locked.status = new_status
-        if new_status and new_status != statuses.deployed:
-            locked.last_check = {}
+            if new_status != statuses.deployed:
+                locked.last_check = {}
         saved = not skip_unchanged or _snapshot(locked.status_id, written.rows, locked.last_inspect) != before
         if saved:
             locked.save(update_fields=["status", "last_inspect", "last_check", "last_updated"])

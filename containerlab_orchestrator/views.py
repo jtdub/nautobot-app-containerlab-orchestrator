@@ -118,7 +118,7 @@ class LastCheckPanel(Panel):
         counts = check.get("counts", {})
         summary = format_html(
             '<p><span class="{}">{}</span> {} &middot; Agent: {} &middot; <a href="{}">Job Result</a></p><p>{}</p>',
-            CHECK_BADGE_CLASSES.get(check.get("result"), "badge bg-secondary"),
+            CHECK_BADGE_CLASSES.get(check.get("result"), CHECK_BADGE_CLASSES[INCOMPLETE]),
             check.get("result", ""),
             _check_time(check.get("checked_at", "")),
             check.get("agent", ""),
@@ -126,12 +126,7 @@ class LastCheckPanel(Panel):
             CHECK_COUNTS_TEXT.format(**{result: counts.get(result, 0) for result in ROW_RESULTS}),
         )
         headings = format_html_join("", "<th>{}</th>", ((heading,) for heading in CHECK_COLUMNS.values()))
-        cells = "".join("<td>{}</td>" for _ in CHECK_COLUMNS)
-        rows = format_html_join(
-            "",
-            f"<tr>{cells}</tr>",
-            ([_cell_text(row.get(key)) for key in CHECK_COLUMNS] for row in check.get("checks", [])),
-        )
+        rows = format_html_join("", "<tr>{}</tr>", ((_row_cells(row),) for row in check.get("checks", [])))
         return format_html(
             '{}<table class="table table-hover"><thead><tr>{}</tr></thead><tbody>{}</tbody></table>',
             summary,
@@ -148,9 +143,10 @@ def _check_time(text):
     return format_date(timezone.localtime(checked_at), "DATETIME_FORMAT")
 
 
-def _cell_text(value):
-    """Return the text of one table cell, with "" for a missing value."""
-    return "" if value is None else value
+def _row_cells(row):
+    """Return the escaped table cells of one check row, with an empty cell for a missing value."""
+    values = (row.get(key) for key in CHECK_COLUMNS)
+    return format_html_join("", "<td>{}</td>", (("" if value is None else value,) for value in values))
 
 
 class TopologyDownloadButton(Button):
@@ -539,10 +535,13 @@ class LabUIViewSet(NautobotUIViewSet):  # pylint: disable=too-many-ancestors
     )
 
     def get_queryset(self):
-        """Return the labs. The list page does not load the topology YAML, because it can be large."""
+        """Return the labs.
+
+        The list page does not load the topology YAML or the check report, because each one can be large.
+        """
         queryset = super().get_queryset()
         if self.action == "list":
-            return queryset.defer("topology_yaml")
+            return queryset.defer("topology_yaml", "last_check")
         return queryset
 
     def form_save(self, form, **kwargs):
