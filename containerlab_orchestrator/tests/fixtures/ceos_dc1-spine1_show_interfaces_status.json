@@ -1,39 +1,79 @@
 {
-  "interfaceStatuses": {
-    "Ethernet1": {
-      "description": "",
-      "duplex": "duplexFull",
-      "interfaceType": "EbraTestPhyPort",
-      "lineProtocolStatus": "up",
-      "linkStatus": "connected"
-    },
-    "Ethernet2": {
-      "description": "",
-      "duplex": "duplexFull",
-      "interfaceType": "EbraTestPhyPort",
-      "lineProtocolStatus": "up",
-      "linkStatus": "connected"
-    },
-    "Ethernet3": {
-      "description": "",
-      "duplex": "duplexFull",
-      "interfaceType": "EbraTestPhyPort",
-      "lineProtocolStatus": "up",
-      "linkStatus": "connected"
-    },
-    "Ethernet4": {
-      "description": "",
-      "duplex": "duplexFull",
-      "interfaceType": "EbraTestPhyPort",
-      "lineProtocolStatus": "up",
-      "linkStatus": "connected"
-    },
-    "Management0": {
-      "description": "",
-      "duplex": "duplexFull",
-      "interfaceType": "EbraTestPhyPort",
-      "lineProtocolStatus": "up",
-      "linkStatus": "connected"
+    "interfaceStatuses": {
+        "Ethernet1": {
+            "description": "P2P_dc1-leaf1_Ethernet49",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": false,
+            "autoNegotiateActive": false,
+            "interfaceType": "EbraTestPhyPort",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        },
+        "Ethernet2": {
+            "description": "P2P_dc1-leaf2_Ethernet49",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": false,
+            "autoNegotiateActive": false,
+            "interfaceType": "EbraTestPhyPort",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        },
+        "Ethernet3": {
+            "description": "P2P_dc1-leaf3_Ethernet49",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": false,
+            "autoNegotiateActive": false,
+            "interfaceType": "EbraTestPhyPort",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        },
+        "Ethernet4": {
+            "description": "P2P_dc1-leaf4_Ethernet49",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": false,
+            "autoNegotiateActive": false,
+            "interfaceType": "EbraTestPhyPort",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        },
+        "Management0": {
+            "description": "",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": true,
+            "autoNegotiateActive": true,
+            "interfaceType": "10/100/1000",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        }
     }
-  }
 }
