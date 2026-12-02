@@ -20,6 +20,7 @@ from nautobot.extras.models import DynamicGroup, Status
 from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiError
 from containerlab_orchestrator.constants import APP_NAME
+from containerlab_orchestrator.lab_check import NO_COMMANDS_MESSAGE, REFUSED_COMMAND_MESSAGE
 from containerlab_orchestrator.models import ContainerlabHost, Lab, LabNode, NodeMapping
 from containerlab_orchestrator.show_commands import EXEC_RESULT_MESSAGE, SETTING_KIND_MESSAGE, allowed_commands
 from containerlab_orchestrator.tests.fixtures import (
@@ -549,9 +550,7 @@ class RunShowCommandToolTestCase(TestCase):
                 alice,
                 "leaf1",
                 "configure terminal",
-                self.ai_tools.REFUSED_COMMAND_MESSAGE.format(
-                    node="leaf1", commands=", ".join(allowed_commands("ceos"))
-                ),
+                REFUSED_COMMAND_MESSAGE.format(node="leaf1", commands=", ".join(allowed_commands("ceos"))),
             ),
             "hidden lab": (lab_b, alice, "leaf2", version, self.ai_tools.NO_LAB_MESSAGE),
             "not a uuid": ("not-a-uuid", alice, "leaf1", version, self.ai_tools.NO_LAB_MESSAGE),
@@ -584,9 +583,7 @@ class RunShowCommandToolTestCase(TestCase):
         self.assertEqual(self.ai_tools.clab_run_show_command(lab_id, node, command, user=user), expected)
 
     def test_run_show_command_refuses_a_config_command_and_lists_the_allowed_commands(self):
-        expected = self.ai_tools.REFUSED_COMMAND_MESSAGE.format(
-            node="leaf1", commands=", ".join(allowed_commands("ceos"))
-        )
+        expected = REFUSED_COMMAND_MESSAGE.format(node="leaf1", commands=", ".join(allowed_commands("ceos")))
         self.assertEqual(
             expected,
             "The command is not allowed on node leaf1. Allowed commands: show lldp neighbors | json, "
@@ -619,7 +616,7 @@ class RunShowCommandToolTestCase(TestCase):
     def test_run_show_command_refuses_a_kind_with_no_wrapper(self):
         self.assertEqual(
             self.run_show("host1", "show version | json"),
-            self.ai_tools.NO_COMMANDS_MESSAGE.format(node="host1", kind="linux"),
+            NO_COMMANDS_MESSAGE.format(node="host1", kind="linux"),
         )
 
     def test_run_show_command_returns_the_output_of_the_node(self):

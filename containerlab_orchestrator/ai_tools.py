@@ -14,14 +14,12 @@ from nautobot.dcim.models import Device
 from nautobot.extras.models import DynamicGroup
 from nautobot_ai_models.tools import register_ai_tool
 
-from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
-from containerlab_orchestrator.constants import TEXT_LIMIT
-from containerlab_orchestrator.lab_check import NO_COMMANDS_MESSAGE, NO_NODE_MESSAGE, NOT_DEPLOYED_MESSAGE
+from containerlab_orchestrator.constants import AI_TOOL_READ_TIMEOUT, HOST_TIMEOUT_MESSAGE, TEXT_LIMIT
+from containerlab_orchestrator.lab_check import show_command_output, show_command_refusal
 from containerlab_orchestrator.mapper import unmapped_devices
 from containerlab_orchestrator.models import ContainerlabHost, Lab
 from containerlab_orchestrator.selection import select_devices, validate_device_filter
-from containerlab_orchestrator.show_commands import WRAPPERS, allowed_commands, exec_command_line, exec_result
 from containerlab_orchestrator.subnets import NO_FREE_SUBNET_MESSAGE, free_mgmt_subnet, subnet_pool
 from containerlab_orchestrator.validators import validate_json_object
 
@@ -31,17 +29,11 @@ LAB_LIST_LIMIT = 50
 ITEM_LIST_LIMIT = 100
 """The most devices, groups, or images that a list tool returns."""
 
-AI_TOOL_READ_TIMEOUT = 30
-"""Seconds that the login and the request of a host tool wait for a response."""
-
 NO_LAB_MESSAGE = "No lab with that ID that you can view."
 """The answer for a lab that does not exist or that the user cannot view. It names no lab."""
 
 NO_HOST_MESSAGE = "No host with that name that you can view."
 """The answer for a host that does not exist or that the user cannot view. It names no host."""
-
-HOST_TIMEOUT_MESSAGE = f"Host {{host}} did not answer in {AI_TOOL_READ_TIMEOUT} seconds."
-"""The answer for a host that sends no response in time."""
 
 IMAGE_LIST_MESSAGE = "Host {host} returned an image list that the tool cannot read."
 """The answer for an image list of the host that is not in the expected shape."""
@@ -51,9 +43,6 @@ NO_TOPOLOGY_MESSAGE = "Lab {lab} has no topology. Run Build Lab Topology."
 
 NO_INSPECT_MESSAGE = "Lab {lab} has no inspect result. Run Inspect Lab."
 """The answer for a lab with no inspect result."""
-
-REFUSED_COMMAND_MESSAGE = "The command is not allowed on node {node}. Allowed commands: {commands}."
-"""The answer for a command that is not on the allow list of the node kind."""
 
 
 def _viewable_lab(lab_id, user):
@@ -217,66 +206,15 @@ def clab_free_mgmt_subnet(host: str, *, user) -> str:
     return json.dumps({"host": clab_host.name, "mgmt_subnet": subnet})
 
 
-def _show_command_node(lab_id, node, user):
-    """Return the lab and the node row that a show command can run on, or the refusal text.
-
-    Returns:
-        A tuple of the lab, the node row, and the refusal text. The refusal text is empty when the node is usable.
-    """
-    lab = _viewable_lab(lab_id, user)
-    if lab is None:
-        return None, None, NO_LAB_MESSAGE
-    if lab.status.name != LabStatusChoices.DEPLOYED:
-        return lab, None, NOT_DEPLOYED_MESSAGE.format(lab=lab.name, status=lab.status.name)
-    lab_node = lab.lab_nodes.filter(node_name=node).first()
-    if lab_node is None:
-        return lab, None, NO_NODE_MESSAGE.format(lab=lab.name, node=node)
-    if lab_node.is_stub or lab_node.kind.lower() not in WRAPPERS:
-        return lab, lab_node, NO_COMMANDS_MESSAGE.format(node=lab_node.node_name, kind=lab_node.kind)
-    return lab, lab_node, ""
-
-
-def _command_refusal(lab_node, command):
-    """Return the refusal text for a stripped command off the allow list of the node kind, or an empty text."""
-    try:
-        commands = allowed_commands(lab_node.kind)
-    except ImproperlyConfigured as error:
-        return str(error)
-    if command not in commands:
-        return REFUSED_COMMAND_MESSAGE.format(node=lab_node.node_name, commands=", ".join(commands))
-    return ""
-
-
 @register_ai_tool(writable=False, takes_user=True)
 def clab_run_show_command(lab_id: str, node: str, command: str, *, user) -> str:
     """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node."""
-    lab, lab_node, refusal = _show_command_node(lab_id, node, user)
-    if refusal:
-        return refusal
+    lab = _viewable_lab(lab_id, user)
+    if lab is None:
+        return NO_LAB_MESSAGE
     command = command.strip()
-    refusal = _command_refusal(lab_node, command)
+    lab_node, refusal = show_command_refusal(lab, node, command)
     if refusal:
         return refusal
     client = ClabApiClient(lab.host, read_timeout=AI_TOOL_READ_TIMEOUT)
-    try:
-        result = exec_result(
-            client.exec(lab.name, lab_node.node_name, exec_command_line(lab_node.kind, command)), lab_node.node_name
-        )
-    except ClabApiError as error:
-        return HOST_TIMEOUT_MESSAGE.format(host=lab.host.name) if error.timed_out else error.message
-    except ValueError as error:
-        return str(error)
-    finally:
-        client.close()
-    return json.dumps(
-        {
-            "lab": lab.name,
-            "node": lab_node.node_name,
-            "command": command,
-            "return_code": result.return_code,
-            "stdout": result.stdout[:TEXT_LIMIT],
-            "stderr": result.stderr[:TEXT_LIMIT],
-            "stdout_truncated": len(result.stdout) > TEXT_LIMIT,
-            "stderr_truncated": len(result.stderr) > TEXT_LIMIT,
-        }
-    )
+    return show_command_output(client, lab, lab_node, command, TEXT_LIMIT)[0]

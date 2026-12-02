@@ -12,11 +12,12 @@ from django.db import transaction
 from nautobot.apps.config import get_app_settings_or_config
 
 from containerlab_orchestrator.choices import LabStatusChoices
-from containerlab_orchestrator.constants import APP_NAME, TEXT_LIMIT
+from containerlab_orchestrator.clab_client import ClabApiError
+from containerlab_orchestrator.constants import APP_NAME, HOST_TIMEOUT_MESSAGE, TEXT_LIMIT
 from containerlab_orchestrator.deploy import lock_lab
 from containerlab_orchestrator.inspection import read_containers
 from containerlab_orchestrator.mapper import resolve_mapping
-from containerlab_orchestrator.show_commands import WRAPPERS
+from containerlab_orchestrator.show_commands import WRAPPERS, allowed_commands, exec_command_line, exec_result
 from containerlab_orchestrator.topology import SRL_KINDS, _name_problem, _node_order, linkable_cables
 
 CHECKS = ("lldp", "interface", "bgp", "ospf")
@@ -39,6 +40,9 @@ NO_NODE_MESSAGE = "Lab {lab} has no node {node}."
 
 NO_COMMANDS_MESSAGE = "Node {node} has kind {kind}, which has no allowed show commands."
 """The reason for a stub node or a node of a kind with no CLI wrapper."""
+
+REFUSED_COMMAND_MESSAGE = "The command is not allowed on node {node}. Allowed commands: {commands}."
+"""The answer of an exec tool for a command that is not on the allow list of the node kind."""
 
 NO_DEVICE_MESSAGE = "Node {node} has no device in Nautobot."
 """The reason for a node whose device was deleted."""
@@ -268,3 +272,54 @@ def write_check_report(lab, check_report, started_last_updated):
             raise ValidationError(CHECK_CHANGED_MESSAGE.format(lab=lab))
         locked.last_check = check_report
         locked.save(update_fields=["last_check"])
+
+
+def show_command_refusal(lab, node, command):
+    """Return the node row of the lab and the refusal text of the exec tools for a stripped command.
+
+    The order of the checks is: Deployed lab, node in the lab, stub or kind with no wrapper, allow list.
+
+    Returns:
+        A tuple of the node row, or None, and the refusal text. The text is empty when the command can run.
+    """
+    if lab.status.name != LabStatusChoices.DEPLOYED:
+        return None, NOT_DEPLOYED_MESSAGE.format(lab=lab.name, status=lab.status.name)
+    lab_node = lab.lab_nodes.filter(node_name=node).first()
+    if lab_node is None:
+        return None, NO_NODE_MESSAGE.format(lab=lab.name, node=node)
+    if lab_node.is_stub or not _has_commands(lab_node):
+        return lab_node, NO_COMMANDS_MESSAGE.format(node=lab_node.node_name, kind=lab_node.kind)
+    try:
+        commands = allowed_commands(lab_node.kind)
+    except ImproperlyConfigured as error:
+        return lab_node, str(error)
+    if command not in commands:
+        return lab_node, REFUSED_COMMAND_MESSAGE.format(node=lab_node.node_name, commands=", ".join(commands))
+    return lab_node, ""
+
+
+def show_command_output(client, lab, lab_node, command, limit):
+    """Run an allowed command on the node, close the client, and return the answer text and the return code.
+
+    The answer is JSON with each text cut at `limit` characters, or the error text. The return code is None on an error.
+    """
+    try:
+        response = client.exec(lab.name, lab_node.node_name, exec_command_line(lab_node.kind, command))
+        result = exec_result(response, lab_node.node_name)
+    except ClabApiError as error:
+        return HOST_TIMEOUT_MESSAGE.format(host=lab.host.name) if error.timed_out else error.message, None
+    except ValueError as error:
+        return str(error), None
+    finally:
+        client.close()
+    answer = {
+        "lab": lab.name,
+        "node": lab_node.node_name,
+        "command": command,
+        "return_code": result.return_code,
+        "stdout": result.stdout[:limit],
+        "stderr": result.stderr[:limit],
+        "stdout_truncated": len(result.stdout) > limit,
+        "stderr_truncated": len(result.stderr) > limit,
+    }
+    return json.dumps(answer), result.return_code
