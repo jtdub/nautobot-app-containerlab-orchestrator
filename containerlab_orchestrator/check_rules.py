@@ -77,21 +77,33 @@ def _ceos_ospf(data):
     ]
 
 
+def _srlinux_list(data, key):
+    """Return the list of the key in SR Linux output. SR Linux leaves out the list of a report with no entry.
+
+    Raises:
+        TypeError: If the value is not a list, so that the output gives an error row.
+    """
+    items = data.get(key, [])
+    if not isinstance(items, list):
+        raise TypeError(f"The output has a {key} value that is not a list.")
+    return items
+
+
 def _srlinux_lldp(data):
     """Return the LLDP neighbors of SR Linux output as (local_port, neighbor_name, neighbor_port) tuples.
 
-    SR Linux leaves out the list of a report that has no entry, so no list means no neighbor.
+    A neighbor that sends no system name gets its chassis ID as the name.
     """
     return [
-        _texts(item["Name"], item["Neighbor System Name"], item["Neighbor Port"])
-        for item in data.get("LLDP-Interface", [])
+        _texts(item["Name"], item.get("Neighbor System Name", item["Neighbor"]), item["Neighbor Port"])
+        for item in _srlinux_list(data, "LLDP-Interface")
     ]
 
 
 def _srlinux_interfaces(data):
     """Return the (admin_up, oper_up) state of each port of SR Linux output."""
     states = {}
-    for item in data.get("IfBrief", []):
+    for item in _srlinux_list(data, "IfBrief"):
         port, admin, oper = _texts(item["Port"], item["Admin State"], item["Oper State"])
         states[port] = (admin == "enable", oper == "up")
     return states
@@ -100,8 +112,8 @@ def _srlinux_interfaces(data):
 def _srlinux_bgp(data):
     """Return the BGP sessions of SR Linux output as (peer, state, admin_down) tuples. The flag "-" marks admin down."""
     sessions = []
-    for instance in data.get("neighbor summary", []):
-        for item in instance.get("state", []):
+    for instance in _srlinux_list(data, "neighbor summary"):
+        for item in _srlinux_list(instance, "state"):
             peer, state, flags = _texts(item["Peer"], item["State"], item["Flags"])
             sessions.append((peer, state, "-" in flags))
     return sessions
@@ -110,12 +122,12 @@ def _srlinux_bgp(data):
 def _srlinux_ospf(data):
     """Return the OSPF neighbors of SR Linux output as (neighbor_id, interface, state, role) tuples.
 
-    The SR Linux report shows no DR or BDR role, so the role is empty and a 2-Way neighbor passes.
+    The SR Linux report shows no DR or BDR role, so the role is None and a 2-Way neighbor fails.
     """
     return [
-        (*_texts(item["Rtr Id"], item["Interface-Name"], item["State"]), "")
-        for instance in data.get("instances", [])
-        for item in instance.get("neighbors_brief", [])
+        (*_texts(item["Rtr Id"], item["Interface-Name"], item["State"]), None)
+        for instance in _srlinux_list(data, "instances")
+        for item in _srlinux_list(instance, "neighbors_brief")
     ]
 
 
@@ -203,9 +215,10 @@ def _bgp_row(row, peer, state, admin_down):
 
 
 def _ospf_row(row, neighbor_id, interface, state, role):
-    """Return the row of one OSPF neighbor: pass when Full, or 2-Way with a neighbor that is not DR or BDR."""
+    """Return the row of one OSPF neighbor: pass when Full, or 2-Way with a known role that is not DR or BDR."""
     normal_state = state.lower().replace("-", "").replace(" ", "")
-    if normal_state == OSPF_FULL or (normal_state in OSPF_TWO_WAY and role.lower() not in DR_ROLES):
+    two_way_passes = normal_state in OSPF_TWO_WAY and role is not None and role.lower() not in DR_ROLES
+    if normal_state == OSPF_FULL or two_way_passes:
         return row(neighbor_id, PASS, "")
     return row(neighbor_id, FAIL, OSPF_STATE_MESSAGE.format(id=neighbor_id, interface=interface, state=state))
 

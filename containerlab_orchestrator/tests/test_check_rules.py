@@ -372,6 +372,7 @@ class SrlinuxTestCase(SimpleTestCase):
         up = srl_ports("ethernet-1/49")
         bad = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=SRL_LLDP, node="leaf1")
         expected_spine = "Expected dc1-spine1 ethernet-1/1."
+        unnamed = {"Name": "ethernet-1/49", "Neighbor": "00:00:5E:00:53:01", "Neighbor Port": "ethernet-1/1"}
         cases = {
             "lldp pass": (
                 cabled,
@@ -431,7 +432,7 @@ class SrlinuxTestCase(SimpleTestCase):
                 [
                     ("ospf", "pass", ""),
                     ("ospf", "fail", "OSPF neighbor 10.255.0.3 on ethernet-1/49.0 is init."),
-                    ("ospf", "pass", ""),
+                    ("ospf", "fail", "OSPF neighbor 10.255.0.4 on ethernet-1/49.0 is two-way."),
                 ],
             ),
             "null system name": (
@@ -445,6 +446,15 @@ class SrlinuxTestCase(SimpleTestCase):
                 [("lldp", "error", bad)],
             ),
             "wrong shape": (intent(), {"lldp": {"LLDP-Interface": 5}}, [("lldp", "error", bad)]),
+            "object in place of a list": (intent(), {"lldp": {"LLDP-Interface": {}}}, [("lldp", "error", bad)]),
+            "no system name": (
+                cabled,
+                {"lldp": {"LLDP-Interface": [unnamed]}, "interface": up},
+                [
+                    ("lldp", "fail", f"{expected_spine} Found 00:00:5E:00:53:01 ethernet-1/1."),
+                    ("interface", "pass", ""),
+                ],
+            ),
         }
         for case, (node_intent, changes, expected) in cases.items():
             with self.subTest(case=case):
