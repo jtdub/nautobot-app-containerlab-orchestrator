@@ -117,7 +117,7 @@ def _explanation_error(item, explainable_rows):
     if not isinstance(item, dict) or set(item) != EXPLANATION_KEYS:
         return EXPLANATIONS_TYPE_MESSAGE
     row, text = item["row"], item["text"]
-    if type(row) is not int or row not in explainable_rows:
+    if isinstance(row, bool) or not isinstance(row, int) or row not in explainable_rows:
         return ROW_INDEX_MESSAGE.format(row=row)
     if not isinstance(text, str) or len(text) > EXPLANATION_LIMIT:
         return TEXT_MESSAGE.format(row=row)

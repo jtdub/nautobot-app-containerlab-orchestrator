@@ -78,9 +78,7 @@ class CheckAgentToolsTestCase(TestCase):
         return self.run_show.invoke({"node": node, "command": command})
 
     def test_lab_exec_tool_refuses_a_node_of_another_lab_a_command_off_the_list_and_a_stub(self):
-        refused = "The command is not allowed on node leaf1. Allowed commands: {}.".format(
-            ", ".join(allowed_commands("ceos"))
-        )
+        refused = f"The command is not allowed on node leaf1. Allowed commands: {', '.join(allowed_commands('ceos'))}."
         cases = {
             "node of another lab": ("leaf2", "show version | json", "Lab lab-a has no node leaf2."),
             "config command": ("leaf1", "configure terminal", refused),
@@ -117,19 +115,9 @@ class CheckAgentToolsTestCase(TestCase):
             ClabApiError("Host clab01: POST /api/v1/labs/lab-a/exec returned HTTP 404: node not found"),
         ]
         output = json.loads(self.show("leaf1", " show version | json "))
-        self.assertEqual(
-            output,
-            {
-                "lab": "lab-a",
-                "node": "leaf1",
-                "command": "show version | json",
-                "return_code": 0,
-                "stdout": "o" * 8000,
-                "stderr": "e" * 8000,
-                "stdout_truncated": True,
-                "stderr_truncated": False,
-            },
-        )
+        expected = {"lab": "lab-a", "node": "leaf1", "command": "show version | json", "return_code": 0}
+        expected |= {"stdout": "o" * 8000, "stderr": "e" * 8000, "stdout_truncated": True, "stderr_truncated": False}
+        self.assertEqual(output, expected)
         self.client_class.assert_called_with(self.lab_a.host, read_timeout=AI_TOOL_READ_TIMEOUT)
         self.host_client.exec.assert_called_with("lab-a", "leaf1", "Cli -p 15 -c 'show version | json'")
         self.assertEqual(

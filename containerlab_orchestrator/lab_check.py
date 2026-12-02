@@ -1,4 +1,4 @@
-"""The report of a lab check: the node skip reasons, the lab result, and the write to the lab.
+"""The report of a lab check: the node skip reasons, the lab result, the write to the lab, and the exec tool steps.
 
 This module imports no AI module, so the app loads it when the AI integration is off.
 """
