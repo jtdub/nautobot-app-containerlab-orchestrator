@@ -37,7 +37,13 @@ from containerlab_orchestrator.inspection import (
 )
 from containerlab_orchestrator.models import Lab, LabNode
 from containerlab_orchestrator.tests.test_build import BuildLabTestCase
-from containerlab_orchestrator.tests.test_deploy import LOCKED_LAB_READ, OLD_ADDRESS, OLD_INSPECT, PLANNED_ADDRESSES
+from containerlab_orchestrator.tests.test_deploy import (
+    LOCKED_LAB_READ,
+    OLD_ADDRESS,
+    OLD_CHECK,
+    OLD_INSPECT,
+    PLANNED_ADDRESSES,
+)
 
 HOST_USER = "clab-user"
 START_STATUSES = (
@@ -172,6 +178,21 @@ class InspectLabResultTestCase(InspectLabTestCase):  # pylint: disable=too-many-
                 self.assertEqual(result.warnings, [NOT_RUNNING_WARNING.format(lab=self.lab, nodes=nodes)])
                 self.assertEqual((result.node_count, result.running_count), (2, running))
 
+    def test_inspect_clears_last_check_only_when_the_status_leaves_deployed(self):
+        arista1, leaf1 = self.containers
+        cases = {
+            "all running": (self.containers, LabStatusChoices.DEPLOYED, OLD_CHECK),
+            "leaf1 exited": ([arista1, {**leaf1, "state": "exited"}], LabStatusChoices.FAILED, {}),
+            "no container": ([], LabStatusChoices.DESTROYED, {}),
+        }
+        for case, (containers, status, last_check) in cases.items():
+            with self.subTest(case=case):
+                self._seed(LabStatusChoices.DEPLOYED)
+                Lab.objects.filter(pk=self.lab.pk).update(last_check=OLD_CHECK)
+                self.client_mock.inspect.return_value = containers
+                inspect_lab(self.lab)
+                self.assertEqual((self._lab().status.name, self._lab().last_check), (status, last_check))
+
     def test_plain_not_found_clears_the_rows(self):
         cases = (
             (LabStatusChoices.DEPLOYED, LabStatusChoices.DESTROYED),
@@ -241,7 +262,9 @@ class InspectLabResultTestCase(InspectLabTestCase):  # pylint: disable=too-many-
                         inspect_lab(self.lab)
                 self.assertEqual(self._lab().status.name, expected)
                 self.assertEqual(save.call_count, 1)
-                self.assertEqual(save.call_args.kwargs, {"update_fields": ["status", "last_inspect", "last_updated"]})
+                self.assertEqual(
+                    save.call_args.kwargs, {"update_fields": ["status", "last_inspect", "last_check", "last_updated"]}
+                )
                 self.assertGreater(self._lab().last_updated, before)
                 self.assertTrue(any(LOCKED_LAB_READ.search(query["sql"]) for query in queries.captured_queries))
 

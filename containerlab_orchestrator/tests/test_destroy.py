@@ -27,7 +27,7 @@ from containerlab_orchestrator.destroy import (
 )
 from containerlab_orchestrator.models import Lab, LabNode
 from containerlab_orchestrator.tests.test_build import BuildLabTestCase
-from containerlab_orchestrator.tests.test_deploy import LOCKED_LAB_READ, OLD_ADDRESS, OLD_INSPECT
+from containerlab_orchestrator.tests.test_deploy import LOCKED_LAB_READ, OLD_ADDRESS, OLD_CHECK, OLD_INSPECT
 
 DESTROY_PATH = "DELETE /api/v1/labs/build-lab"
 RUNNING_NODES = {"arista1": ("running", "id-arista1"), "leaf1": ("running", "id-leaf1")}
@@ -163,9 +163,20 @@ class DestroyLabResultTestCase(DestroyLabTestCase):  # pylint: disable=too-many-
                         self._destroy_quietly()
                 self.assertEqual((self._lab().status.name, self._lab().last_inspect), (status, last_inspect))
                 self.assertEqual(save.call_count, 1)
-                self.assertEqual(save.call_args.kwargs, {"update_fields": ["status", "last_inspect", "last_updated"]})
+                self.assertEqual(
+                    save.call_args.kwargs, {"update_fields": ["status", "last_inspect", "last_check", "last_updated"]}
+                )
                 self.assertGreater(self._lab().last_updated, start)
                 self.assertTrue(any(LOCKED_LAB_READ.search(query["sql"]) for query in queries.captured_queries))
+
+    def test_destroy_clears_last_check_on_success_and_failure(self):
+        for error, expected in ((None, LabStatusChoices.DESTROYED), (destroy_error(500), LabStatusChoices.FAILED)):
+            with self.subTest(expected=expected):
+                self._set_status(LabStatusChoices.DEPLOYED)
+                Lab.objects.filter(pk=self.lab.pk).update(last_check=OLD_CHECK)
+                self.client_mock.destroy.side_effect = error
+                self._destroy_quietly()
+                self.assertEqual((self._lab().status.name, self._lab().last_check), (expected, {}))
 
     def test_client_is_closed(self):
         cases = {

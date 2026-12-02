@@ -206,7 +206,8 @@ def _strong_match(containers, rows):
 def write_inspect(lab, statuses, read, skip_unchanged=False):
     """Write the node rows, the stored inspect result, and the status in one transaction on the locked lab row.
 
-    With `skip_unchanged` True, the job does not save a lab with no change.
+    A new status other than Deployed clears the stored check report. With `skip_unchanged` True, the job does not save
+    a lab with no change.
 
     Raises:
         ValidationError: If the lab row is gone, or its status or last update time changed after the job read it.
@@ -236,9 +237,11 @@ def write_inspect(lab, statuses, read, skip_unchanged=False):
             warnings.append(NOT_RUNNING_WARNING.format(lab=lab, nodes=", ".join(not_running)))
         if new_status:
             locked.status = new_status
+        if new_status and new_status != statuses.deployed:
+            locked.last_check = {}
         saved = not skip_unchanged or _snapshot(locked.status_id, written.rows, locked.last_inspect) != before
         if saved:
-            locked.save(update_fields=["status", "last_inspect", "last_updated"])
+            locked.save(update_fields=["status", "last_inspect", "last_check", "last_updated"])
     return InspectResult(locked, len(written.rows), len(running), warnings, saved)
 
 
