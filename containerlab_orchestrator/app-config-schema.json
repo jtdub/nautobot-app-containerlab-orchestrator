@@ -36,6 +36,11 @@
             },
             "default": {}
         },
+        "max_check_nodes": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 20
+        },
         "max_lab_devices": {
             "type": "integer",
             "minimum": 1,
