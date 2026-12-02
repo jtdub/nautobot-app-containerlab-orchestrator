@@ -70,11 +70,56 @@ nautobot-ai-models writes an AI Tool record for each tool when its **Sync AI Too
 | `clab_find_devices` | `device_filter` | The devices that a device filter selects and that you can view. |
 | `clab_list_device_groups` | none | The Dynamic Groups of devices that you can view, with the ID, name, and description of each group. |
 | `clab_free_mgmt_subnet` | `host` | The first /24 of the `mgmt_subnet_pool` setting that no lab on the host uses. |
+| `clab_run_show_command` | `lab_id`, `node`, `command` | The output of one allowed show command on one node of a Deployed lab. |
 
 Each record has the kind "Registered in code" and Writable False. The nautobot-ai-models setting
 `new_tools_enabled` sets Enabled on a new record.
 
 To stop a tool, disable its record. Do not delete it. The next sync writes a deleted record again.
+
+## Run a show command
+
+`clab_run_show_command` runs one show command on one node of a Deployed lab, and returns the output. It runs only
+a command of the allow list of the node kind. The record is Writable False, because a show command does not change
+the node.
+
+The tool runs the command in the CLI of the node kind:
+
+| Kind | CLI |
+| --- | --- |
+| `ceos` | `Cli -p 15 -c '<command>'` |
+| `nokia_srlinux` or `srl` | `sr_cli '<command>'` |
+
+For JSON output, a `ceos` command ends with `| json`, and an SR Linux command ends with `| as json`. Each default
+command ends this way.
+
+The default allow list of `ceos`:
+
+- `show lldp neighbors | json`
+- `show interfaces status | json`
+- `show ip bgp summary | json`
+- `show ip ospf neighbor | json`
+- `show version | json`
+
+The default allow list of `nokia_srlinux` and `srl`:
+
+- `show system lldp neighbor | as json`
+- `show interface brief | as json`
+- `show network-instance default protocols bgp neighbor | as json`
+- `show network-instance default protocols ospf neighbor | as json`
+- `show version | as json`
+
+The kinds `nokia_srlinux` and `srl` share one list. No other kind has a CLI wrapper, so a node of another kind, for
+example `linux`, has no allowed show commands.
+
+WARNING: The tool sends the output of the node to the model provider of the agent. Add only commands with output
+that you can send to that provider.
+
+The `extra_show_commands` setting adds exact commands to the list of a kind. [Install and
+Configure](../admin/install.md) gives the rules of the setting.
+
+The match is exact. Send the command as the list shows it, with the same case and one space between the words. The
+tool removes the spaces at the start and at the end only.
 
 ## Job tools
 
@@ -145,8 +190,11 @@ lab.
 A Job tool needs the `run` permission on `extras | job` for the Job. If a person disables the Job, the tool refuses. The lab Job then
 checks the access to the lab, the same as when you run the Job yourself.
 
-`clab_list_host_images` calls the clab-api-server of the host from the process that runs the agent. This process can
-be a web server, not only a worker. It needs access to the URL of the host.
+`clab_run_show_command` needs the view permission on the lab only. It does not need a permission on the host or on
+the devices of the lab.
+
+`clab_list_host_images` and `clab_run_show_command` call the clab-api-server of the host from the process that runs
+the agent. This process can be a web server, not only a worker. It needs access to the URL of the host.
 
 ## Arguments and limits
 
@@ -174,6 +222,23 @@ be a web server, not only a worker. It needs access to the URL of the host.
   has no effect on this tool.
 - If the host does not answer in time, `clab_list_host_images` returns `Host <host> did not answer in 30 seconds.` For
   a login failure or another host error, it returns the error message of the host call.
+- `node` is the node name in the lab, for example `leaf1`. `command` is one command of the allow list of the node
+  kind.
+- `clab_run_show_command` returns `lab`, `node`, `command`, `return_code`, `stdout`, `stderr`, `stdout_truncated`,
+  and `stderr_truncated`. It returns 20000 characters of `stdout` and of `stderr` at most. Then the flag of that
+  text is `true`.
+- A return code that is not 0 is also a result. The tool returns it with the stdout and the stderr of the node.
+- `clab_run_show_command` refuses these with no host call:
+    - A lab that is not Deployed: `Lab <lab> is <status>. Show commands run only on a Deployed lab.`
+    - A node that the lab does not have: `Lab <lab> has no node <node>.`
+    - A stub node, or a node of a kind with no CLI wrapper:
+      `Node <node> has kind <kind>, which has no allowed show commands.`
+    - A command that is not on the allow list:
+      `The command is not allowed on node <node>. Allowed commands: <commands>.`
+    - An `extra_show_commands` setting that is not valid. The tool returns the error of the setting.
+- If the host gives no usable result, `clab_run_show_command` returns
+  `Node <node> gave no usable exec result. Its kind may not support exec, or the exec failed on the host.` For a
+  timeout or another host error, it returns the same text as `clab_list_host_images`. The timeouts are also the same.
 
 ## Plan a lab from a request
 

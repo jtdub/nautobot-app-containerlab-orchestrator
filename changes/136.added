@@ -1,1 +1,2 @@
 Added the extra_show_commands setting, which adds exact show commands for a node kind to the allow list of the exec tools.
+Added the clab_run_show_command AI tool, which runs one allowed show command on one node of a deployed lab that you can view.
