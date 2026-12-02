@@ -305,6 +305,8 @@ SRL_LLDP, SRL_INTERFACES, SRL_BGP, SRL_OSPF, SRL_VERSION = DEFAULT_COMMANDS["srl
 SRL_COMMANDS = {"lldp": SRL_LLDP, "interface": SRL_INTERFACES, "bgp": SRL_BGP, "ospf": SRL_OSPF}
 SRL_PORTS = frozenset({"e1-49", "e1-50", "e1-1"})
 SPINE = peer("spine1", "ethernet-1/1", device="dc1-spine1")
+UNNAMED = {"Name": "ethernet-1/49", "Neighbor": "00:00:5E:00:53:01", "Neighbor Port": "ethernet-1/1"}
+"""An SR Linux LLDP neighbor that sends no system name."""
 
 
 def srl_outputs(changes):
@@ -372,7 +374,6 @@ class SrlinuxTestCase(SimpleTestCase):
         up = srl_ports("ethernet-1/49")
         bad = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=SRL_LLDP, node="leaf1")
         expected_spine = "Expected dc1-spine1 ethernet-1/1."
-        unnamed = {"Name": "ethernet-1/49", "Neighbor": "00:00:5E:00:53:01", "Neighbor Port": "ethernet-1/1"}
         cases = {
             "lldp pass": (
                 cabled,
@@ -449,7 +450,7 @@ class SrlinuxTestCase(SimpleTestCase):
             "object in place of a list": (intent(), {"lldp": {"LLDP-Interface": {}}}, [("lldp", "error", bad)]),
             "no system name": (
                 cabled,
-                {"lldp": {"LLDP-Interface": [unnamed]}, "interface": up},
+                {"lldp": {"LLDP-Interface": [UNNAMED]}, "interface": up},
                 [
                     ("lldp", "fail", f"{expected_spine} Found 00:00:5E:00:53:01 ethernet-1/1."),
                     ("interface", "pass", ""),
