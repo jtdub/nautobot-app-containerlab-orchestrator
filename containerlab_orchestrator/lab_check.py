@@ -17,7 +17,7 @@ from containerlab_orchestrator.deploy import lock_lab
 from containerlab_orchestrator.inspection import read_containers
 from containerlab_orchestrator.mapper import resolve_mapping
 from containerlab_orchestrator.show_commands import WRAPPERS
-from containerlab_orchestrator.topology import SRL_KINDS, _node_names, _node_order, _stub_links, linkable_cables
+from containerlab_orchestrator.topology import SRL_KINDS, _node_order, linkable_cables
 
 CHECKS = ("lldp", "interface", "bgp", "ospf")
 """The checks of each node, in report order."""
@@ -152,7 +152,7 @@ def nos_name(kind, container_name):
     return container_name
 
 
-def _peer_intents(pairs, nodes, stub_names, container_names):
+def _peer_intents(pairs, nodes, running_names, container_names):
     """Return the peer intent of each linked interface, with the builder rule that a link needs a name on each end."""
     peers = {}
     for pair in pairs:
@@ -160,7 +160,7 @@ def _peer_intents(pairs, nodes, stub_names, container_names):
         if any(end not in container_names for end in ends):
             continue
         if not pair.internal:
-            peers[pair.local] = {"stub": True, "node": stub_names[pair.far.parent.pk]}
+            peers[pair.local] = {"stub": True, "device": pair.far.parent.name, "interface": pair.far.name}
             continue
         for end, far in ((pair.local, pair.far), (pair.far, pair.local)):
             far_node = nodes[far.parent.pk]
@@ -168,16 +168,21 @@ def _peer_intents(pairs, nodes, stub_names, container_names):
                 "node": far_node.node_name,
                 "device": far_node.device.name,
                 "interface": far.name,
-                "checkable": _has_commands(far_node),
+                "checkable": not skip_reason(far_node, running_names),
             }
     return peers
 
 
-def lab_intent(lab, user):
-    """Return the Nautobot intent of each checkable kind of node of the lab, by node name.
+def lab_intent(lab, user, running_names):
+    """Return the Nautobot intent of each checkable node of the lab, by node name.
 
     The intent uses the cable rules of the topology builder. A peer device that the user cannot view is
-    `{"hidden": true}`, with no name. The intent does not read the host, so a node that does not run is in it.
+    `{"hidden": true}`, with no name. A stub peer gives the outside device and interface.
+
+    Args:
+        lab: The lab.
+        user: The user whose view permission hides a peer device, or None.
+        running_names: The node names that run on the host now.
 
     Raises:
         ImproperlyConfigured: If a device has no mapping and the default_node_mapping setting is not valid.
@@ -189,14 +194,13 @@ def lab_intent(lab, user):
     devices = sorted((node.device for node in nodes.values()), key=_node_order)
     mappings = {device.pk: resolve_mapping(device) for device in devices}
     pairs, container_names = linkable_cables(devices, mappings, user, [])
-    stub_names, _ = _node_names(devices, list(_stub_links(pairs, container_names, [])))
     linked = {end for pair in pairs for end in (pair.local, pair.far)}
     peers = {interface: {"hidden": True} for interface in container_names.keys() - linked}
-    peers.update(_peer_intents(pairs, nodes, stub_names, container_names))
+    peers.update(_peer_intents(pairs, nodes, running_names, container_names))
     intent = {
         node.node_name: {"node": node.node_name, "device": node.device.name, "kind": node.kind, "interfaces": []}
         for node in sorted(nodes.values(), key=lambda node: node.node_name)
-        if _has_commands(node)
+        if not skip_reason(node, running_names)
     }
     for interface, peer in peers.items():
         node = nodes[interface.parent.pk]

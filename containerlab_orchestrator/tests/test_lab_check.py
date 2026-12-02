@@ -234,6 +234,8 @@ class WriteCheckReportTestCase(TestCase):
 class LabIntentTestCase(TopologyTestCase):
     """Test the Nautobot intent of a lab: two ceos nodes, one SR Linux node, one Linux host, and one stub."""
 
+    RUNNING = frozenset({"arista1", "arista2", "nokia1", "host1", "stub-wan1"})
+
     @classmethod
     def setUpTestData(cls):
         """Create the lab nodes and the cables between them, to one outside device, and to one hidden device."""
@@ -290,7 +292,7 @@ class LabIntentTestCase(TopologyTestCase):
         return {interface["name"]: interface for interface in intent[node]["interfaces"]}
 
     def test_lab_intent_gives_the_peer_the_container_name_and_the_nos_name(self):
-        intent = lab_intent(self.lab, None)
+        intent = lab_intent(self.lab, None, self.RUNNING)
 
         self.assertEqual(list(intent), ["arista1", "arista2", "nokia1"])
         self.assertEqual(
@@ -316,14 +318,14 @@ class LabIntentTestCase(TopologyTestCase):
     def test_lab_intent_hides_a_peer_that_the_user_cannot_view(self):
         self.add_permissions("dcim.view_device", constraints={"name__in": ["arista1", "arista2", "wan1"]})
 
-        intent = lab_intent(self.lab, self.user)
+        intent = lab_intent(self.lab, self.user, self.RUNNING)
 
         self.assertEqual(self.interfaces(intent, "arista2")["Ethernet9"]["peer"], {"hidden": True})
         self.assertNotIn("wan2", json.dumps(intent))
         self.assertNotIn("Uplink-secret", json.dumps(intent))
         self.assertEqual(
-            self.interfaces(lab_intent(self.lab, None), "arista2")["Ethernet9"]["peer"],
-            {"stub": True, "node": "stub-wan2"},
+            self.interfaces(lab_intent(self.lab, None, self.RUNNING), "arista2")["Ethernet9"]["peer"],
+            {"stub": True, "device": "wan2", "interface": "Uplink-secret"},
         )
 
     def test_lab_intent_leaves_out_mgmt_only_breakout_and_non_interface_cables(self):
@@ -334,7 +336,7 @@ class LabIntentTestCase(TopologyTestCase):
             return peers * 2 if termination.pk == self.breakout_local.pk else peers
 
         with mock.patch.object(topology, "_cable_peers", side_effect=breakout_peers):
-            intent = lab_intent(self.lab, None)
+            intent = lab_intent(self.lab, None, self.RUNNING)
 
         self.assertEqual(
             set(self.interfaces(intent, "arista1")),
@@ -343,14 +345,24 @@ class LabIntentTestCase(TopologyTestCase):
         self.assertEqual(set(self.interfaces(intent, "nokia1")), {"ethernet-1/1"})
 
     def test_lab_intent_marks_stub_and_linux_peers(self):
-        intent = lab_intent(self.lab, None)
+        intent = lab_intent(self.lab, None, self.RUNNING)
 
         self.assertEqual(
             self.interfaces(intent, "arista1")["GigabitEthernet0/10"]["peer"],
             {"node": "host1", "device": "host1", "interface": "eth0", "checkable": False},
         )
         self.assertEqual(
-            self.interfaces(intent, "arista2")["GigabitEthernet0/1"]["peer"], {"stub": True, "node": "stub-wan1"}
+            self.interfaces(intent, "arista2")["GigabitEthernet0/1"]["peer"],
+            {"stub": True, "device": "wan1", "interface": "GigabitEthernet0/1"},
+        )
+
+    def test_lab_intent_marks_a_peer_that_does_not_run_not_checkable(self):
+        intent = lab_intent(self.lab, None, self.RUNNING - {"arista2"})
+
+        self.assertEqual(list(intent), ["arista1", "nokia1"])
+        self.assertEqual(
+            self.interfaces(intent, "arista1")["GigabitEthernet0/1"]["peer"],
+            {"node": "arista2", "device": "arista2", "interface": "GigabitEthernet0/2", "checkable": False},
         )
 
     def test_intent_text_marks_a_cut_intent(self):
