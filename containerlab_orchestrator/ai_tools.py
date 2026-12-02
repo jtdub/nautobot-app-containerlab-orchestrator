@@ -14,11 +14,13 @@ from nautobot.dcim.models import Device
 from nautobot.extras.models import DynamicGroup
 from nautobot_ai_models.tools import register_ai_tool
 
+from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
 from containerlab_orchestrator.constants import TEXT_LIMIT
 from containerlab_orchestrator.mapper import unmapped_devices
 from containerlab_orchestrator.models import ContainerlabHost, Lab
 from containerlab_orchestrator.selection import select_devices, validate_device_filter
+from containerlab_orchestrator.show_commands import WRAPPERS, allowed_commands, exec_command_line, exec_result
 from containerlab_orchestrator.subnets import NO_FREE_SUBNET_MESSAGE, free_mgmt_subnet, subnet_pool
 from containerlab_orchestrator.validators import validate_json_object
 
@@ -48,6 +50,18 @@ NO_TOPOLOGY_MESSAGE = "Lab {lab} has no topology. Run Build Lab Topology."
 
 NO_INSPECT_MESSAGE = "Lab {lab} has no inspect result. Run Inspect Lab."
 """The answer for a lab with no inspect result."""
+
+NOT_DEPLOYED_MESSAGE = "Lab {lab} is {status}. Show commands run only on a Deployed lab."
+"""The answer for a show command on a lab that is not Deployed."""
+
+NO_NODE_MESSAGE = "Lab {lab} has no node {node}."
+"""The answer for a show command on a node that the lab does not have."""
+
+NO_COMMANDS_MESSAGE = "Node {node} has kind {kind}, which has no allowed show commands."
+"""The answer for a show command on a stub node or on a node of a kind with no CLI wrapper."""
+
+REFUSED_COMMAND_MESSAGE = "The command is not allowed on node {node}. Allowed commands: {commands}."
+"""The answer for a command that is not on the allow list of the node kind."""
 
 
 def _viewable_lab(lab_id, user):
@@ -209,3 +223,48 @@ def clab_free_mgmt_subnet(host: str, *, user) -> str:
     if subnet is None:
         return NO_FREE_SUBNET_MESSAGE.format(pool=subnet_pool(), host=clab_host.name)
     return json.dumps({"host": clab_host.name, "mgmt_subnet": subnet})
+
+
+@register_ai_tool(writable=False, takes_user=True)
+def clab_run_show_command(lab_id: str, node: str, command: str, *, user) -> str:
+    """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node."""
+    lab = _viewable_lab(lab_id, user)
+    if lab is None:
+        return NO_LAB_MESSAGE
+    if lab.status.name != LabStatusChoices.DEPLOYED:
+        return NOT_DEPLOYED_MESSAGE.format(lab=lab.name, status=lab.status.name)
+    lab_node = lab.lab_nodes.filter(node_name=node).first()
+    if lab_node is None:
+        return NO_NODE_MESSAGE.format(lab=lab.name, node=node)
+    if lab_node.is_stub or lab_node.kind.lower() not in WRAPPERS:
+        return NO_COMMANDS_MESSAGE.format(node=lab_node.node_name, kind=lab_node.kind)
+    try:
+        commands = allowed_commands(lab_node.kind)
+    except ImproperlyConfigured as error:
+        return str(error)
+    command = command.strip()
+    if command not in commands:
+        return REFUSED_COMMAND_MESSAGE.format(node=lab_node.node_name, commands=", ".join(commands))
+    client = ClabApiClient(lab.host, read_timeout=AI_TOOL_READ_TIMEOUT)
+    try:
+        result = exec_result(
+            client.exec(lab.name, lab_node.node_name, exec_command_line(lab_node.kind, command)), lab_node.node_name
+        )
+    except ClabApiError as error:
+        return HOST_TIMEOUT_MESSAGE.format(host=lab.host.name) if error.timed_out else error.message
+    except ValueError as error:
+        return str(error)
+    finally:
+        client.close()
+    return json.dumps(
+        {
+            "lab": lab.name,
+            "node": lab_node.node_name,
+            "command": command,
+            "return_code": result.return_code,
+            "stdout": result.stdout[:TEXT_LIMIT],
+            "stderr": result.stderr[:TEXT_LIMIT],
+            "stdout_truncated": len(result.stdout) > TEXT_LIMIT,
+            "stderr_truncated": len(result.stderr) > TEXT_LIMIT,
+        }
+    )
