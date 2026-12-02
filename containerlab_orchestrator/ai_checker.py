@@ -151,8 +151,7 @@ class CheckLabAgainstIntent(Job):
             client.close()
         if any(row["result"] in (FAIL, ERROR) for row in rows):
             for index, text in self._explanations(lab, agent, rows, intent).items():
-                if text.strip():
-                    rows[index]["explanation"] = text
+                rows[index]["explanation"] = text
         check_report = report(rows, checkable_count, agent, str(self.job_result.pk), timezone.now())
         try:
             write_check_report(lab, check_report, started)
@@ -181,7 +180,7 @@ class CheckLabAgainstIntent(Job):
     def _explanations(self, lab, agent, rows, intent):
         """Run the agent on the failed and error rows, and return its accepted explanations by row index.
 
-        A run that cannot start or that fails gives no explanation, and the Job logs a warning.
+        The Job drops a blank explanation. A run that cannot start, fails, or gives no explanation logs a warning.
         """
         if intent_text(intent)[1]:
             too_large = INTENT_TOO_LARGE_MESSAGE.format(lab=lab)
@@ -200,7 +199,8 @@ class CheckLabAgainstIntent(Job):
             return self._no_explanation(run.reason)
         answer = ai_agent_run.code_block(run.answer["messages"][-1].text[: ai_agent_run.ANSWER_LIMIT])
         self.logger.info(ai_agent_run.LAST_ANSWER_MESSAGE.format(answer=answer))
-        return accepted.value or self._no_explanation(NOT_SUBMITTED_REASON)
+        explained = {index: text for index, text in (accepted.value or {}).items() if text.strip()}
+        return explained or self._no_explanation(NOT_SUBMITTED_REASON)
 
     def _log_exec_calls(self, log):
         """Log each show command that the agent ran, with its return code."""

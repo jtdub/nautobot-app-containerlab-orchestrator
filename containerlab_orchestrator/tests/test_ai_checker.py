@@ -9,6 +9,7 @@ from unittest import mock
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
@@ -23,13 +24,13 @@ from containerlab_orchestrator import lab_check
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.build import build_lab
 from containerlab_orchestrator.choices import LabStatusChoices
-from containerlab_orchestrator.clab_client import ClabApiClient
+from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
 from containerlab_orchestrator.constants import APP_NAME
 from containerlab_orchestrator.inspection import Found, InspectRead
 from containerlab_orchestrator.jobs import NO_CHANGE_MESSAGE
 from containerlab_orchestrator.management.commands import generate_containerlab_orchestrator_test_data as demo
 from containerlab_orchestrator.models import Lab
-from containerlab_orchestrator.show_commands import DEFAULT_COMMANDS, exec_command_line
+from containerlab_orchestrator.show_commands import DEFAULT_COMMANDS, EXEC_RESULT_MESSAGE, exec_command_line
 from containerlab_orchestrator.tests import test_ai_planner
 from containerlab_orchestrator.tests.fixtures import create_lab_statuses, grant_permission
 from containerlab_orchestrator.tests.test_ai_planner import scripted_chat_model, tool_call
@@ -47,6 +48,9 @@ COMMANDS = {exec_command_line("ceos", command): command for command in DEFAULT_C
 
 LEAF1_LLDP_ROW = 4
 """The row of the dc1-leaf1 LLDP failure after the cable delete: four skipped Linux hosts come first."""
+
+SPINE1_LLDP_ROW = 12
+"""The row of the dc1-spine1 LLDP failure after the cable delete."""
 
 
 def recorded_exec(name, node, command_line):
@@ -160,6 +164,7 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
     def test_job_writes_a_fail_report_with_agent_explanations(self):
         self.delete_leaf1_uplink()
         explanations = [{"row": LEAF1_LLDP_ROW, "text": "The cable is missing in Nautobot."}]
+        explanations.append({"row": SPINE1_LLDP_ROW, "text": " "})
         show = tool_call("run_show_command", {"node": "dc1-leaf1", "command": "show lldp neighbors | json"})
         submit = tool_call("submit_explanations", {"explanations": explanations})
         job_result = self.run_job([show, submit, "Done."])
@@ -193,16 +198,18 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
     def test_job_writes_the_report_with_no_explanations_when_the_agent_fails(self):
         self.delete_leaf1_uplink()
         failing = mock.Mock(**{"invoke.side_effect": ValueError("model down")})
+        blank = tool_call("submit_explanations", {"explanations": [{"row": LEAF1_LLDP_ROW, "text": " "}]})
+        no_langchain = ImproperlyConfigured("LangChain is not installed.")
         cases = (
-            (
-                {"return_value": failing},
-                self.checker.ai_agent_run.RUN_FAILED_MESSAGE.format(error_type="ValueError", error="model down"),
-            ),
-            ({"side_effect": self.checker.AgentBuildError("The agent is disabled.")}, "The agent is disabled."),
+            ("build_agent", {"return_value": failing}, None, "The agent run failed: ValueError: model down."),
+            ("build_agent", {"side_effect": self.checker.AgentBuildError("No model.")}, None, "No model."),
+            ("require_langchain", {"side_effect": no_langchain}, None, "LangChain is not installed."),
+            ("build_agent", {"wraps": self.checker.build_agent}, ["Done."], self.checker.NOT_SUBMITTED_REASON),
+            ("build_agent", {"wraps": self.checker.build_agent}, [blank, "Done."], self.checker.NOT_SUBMITTED_REASON),
         )
-        for build_patch, reason in cases:
-            with self.subTest(reason=reason), mock.patch.object(self.checker, "build_agent", **build_patch):
-                job_result = self.run_job()
+        for target, patch_arguments, messages, reason in cases:
+            with self.subTest(reason=reason), mock.patch.object(self.checker, target, **patch_arguments):
+                job_result = self.run_job(messages)
                 self.assertJobResultStatus(job_result)
                 self.assertIn(
                     self.checker.NO_EXPLANATION_MESSAGE.format(reason=reason.rstrip(".")),
@@ -211,6 +218,42 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
                 report = self.last_check()
                 self.assertEqual(report["result"], lab_check.FAIL)
                 self.assertFalse(any("explanation" in row for row in report["checks"]))
+
+    def test_job_runs_no_agent_when_the_intent_is_too_large(self):
+        self.delete_leaf1_uplink()
+        with mock.patch.object(self.checker, "intent_text", return_value=("{}", True)):
+            job_result = self.run_job()
+        self.assertJobResultStatus(job_result)
+        too_large = self.checker.INTENT_TOO_LARGE_MESSAGE.format(lab=self.lab)
+        self.assertIn(too_large, self.logs(job_result, LogLevelChoices.LOG_WARNING))
+        self.assertEqual(self.last_check()["result"], lab_check.FAIL)
+        self.chat_model_for.assert_not_called()
+
+    def test_job_gives_error_rows_for_a_host_error_and_an_unusable_result_and_explains_them(self):
+        def exec_with_errors(name, node, command_line):
+            if node == "dc1-leaf1" and COMMANDS[command_line] == "show lldp neighbors | json":
+                raise ClabApiError("Host demo-clab: the exec failed.")
+            if node == "dc1-spine1" and COMMANDS[command_line] == "show ip bgp summary | json":
+                return {}
+            return recorded_exec(name, node, command_line)
+
+        self.exec.side_effect = exec_with_errors
+        submit = tool_call("submit_explanations", {"explanations": [{"row": LEAF1_LLDP_ROW, "text": "Host error."}]})
+        job_result = self.run_job([submit, "Done."])
+        self.assertJobResultStatus(job_result)
+        report = self.last_check()
+        errors = [(row["node"], row["check"], row["reason"]) for row in report["checks"] if row["result"] == "error"]
+        self.assertEqual(
+            errors,
+            [
+                ("dc1-leaf1", "lldp", "Host demo-clab: the exec failed."),
+                ("dc1-spine1", "bgp", EXEC_RESULT_MESSAGE.format(node="dc1-spine1")),
+            ],
+        )
+        self.assertEqual(
+            (report["result"], report["checks"][LEAF1_LLDP_ROW]["explanation"]), ("incomplete", "Host error.")
+        )
+        self.chat_model_for.assert_called_once()
 
     def test_job_refuses_access_status_hidden_agent_bindings_subagents_budget_and_node_limit_before_an_exec_call(self):
         models = {name: apps.get_model(AI_MODELS_APP, name) for name in ("AIAgentSubagent", "AIUsageBudget")}
