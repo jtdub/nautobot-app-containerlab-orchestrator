@@ -27,9 +27,6 @@ AGENT_TEXT_LIMIT = 8000
 EXPLANATION_LIMIT = 500
 """The most characters of one explanation."""
 
-EXPLANATION_KEYS = {"row", "text"}
-"""The keys of each item that submit_explanations accepts."""
-
 EXPLANATIONS_TYPE_MESSAGE = "Send a list of objects with row and text."
 """The answer for an item that is not an object with only the keys row and text."""
 
@@ -114,7 +111,7 @@ def intent_tool(intent, tool):
 
 def _explanation_error(item, explainable_rows):
     """Return the error text for one submitted explanation, or an empty text for a valid one."""
-    if not isinstance(item, dict) or set(item) != EXPLANATION_KEYS:
+    if not isinstance(item, dict) or set(item) != {"row", "text"}:
         return EXPLANATIONS_TYPE_MESSAGE
     row, text = item["row"], item["text"]
     if isinstance(row, bool) or not isinstance(row, int) or row not in explainable_rows:

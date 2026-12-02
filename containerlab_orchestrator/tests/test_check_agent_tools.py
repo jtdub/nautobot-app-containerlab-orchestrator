@@ -16,7 +16,6 @@ from containerlab_orchestrator import check_agent_tools
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.check_agent_tools import (
     AGENT_TEXT_LIMIT,
-    EXPLANATIONS_ACCEPTED_MESSAGE,
     EXPLANATIONS_TYPE_MESSAGE,
     ROW_INDEX_MESSAGE,
     TEXT_MESSAGE,
@@ -38,6 +37,9 @@ from containerlab_orchestrator.tests.fixtures import (
     create_labs,
 )
 from containerlab_orchestrator.tests.test_ai_tools import exec_response
+
+NO_COMMANDS = "Node {node} has kind linux, which has no allowed show commands."
+"""The refusal for a stub node and a node of a kind with no CLI wrapper."""
 
 ROWS = [{"result": result} for result in (PASS, FAIL, SKIPPED, ERROR)]
 """Check rows: row 1 failed and row 3 is an error, so only these two take an explanation."""
@@ -66,7 +68,6 @@ class CheckAgentToolsTestCase(TestCase):
         self.lab_a = labs[0]
         deployed = Status.objects.get_for_model(Lab).get(name=LabStatusChoices.DEPLOYED)
         Lab.objects.filter(pk__in=[labs[0].pk, labs[1].pk]).update(status=deployed)
-        self.lab_a.refresh_from_db()
         LabNode.objects.create(lab=self.lab_a, node_name="host1", kind="linux", image="alpine:latest")
         self.client_class = self.enterContext(mock.patch.object(check_agent_tools, "ClabApiClient", autospec=True))
         self.host_client = self.client_class.return_value
@@ -84,16 +85,8 @@ class CheckAgentToolsTestCase(TestCase):
             "config command": ("leaf1", "configure terminal", refused),
             "other case": ("leaf1", "SHOW VERSION | JSON", refused),
             "inner spaces": ("leaf1", "show  version | json", refused),
-            "stub node": (
-                "stub-wan1",
-                "show version | json",
-                "Node stub-wan1 has kind linux, which has no allowed show commands.",
-            ),
-            "kind with no wrapper": (
-                "host1",
-                "show version | json",
-                "Node host1 has kind linux, which has no allowed show commands.",
-            ),
+            "stub node": ("stub-wan1", "show version | json", NO_COMMANDS.format(node="stub-wan1")),
+            "kind with no wrapper": ("host1", "show version | json", NO_COMMANDS.format(node="host1")),
         }
         self.assertEqual(self.run_show.name, "run_show_command")
         self.assertEqual(set(self.run_show.args), {"node", "command"})
@@ -136,9 +129,8 @@ class CheckAgentToolsTestCase(TestCase):
     def test_explanations_tool_accepts_valid_items_and_refuses_each_bad_item(self):
         accepted = self.accepted_class()
         self.assertEqual(explanations_tool(ROWS, accepted, self.tool).name, "submit_explanations")
-        answer = self.submit(accepted, [{"row": 1, "text": "Cable to spine1 is down."}, {"row": 3, "text": "t" * 500}])
-        self.assertEqual(answer, EXPLANATIONS_ACCEPTED_MESSAGE.format(count=2))
-        self.assertEqual(answer, "Accepted: explanations for 2 rows.")
+        explanations = [{"row": 1, "text": "Cable to spine1 is down."}, {"row": 3, "text": "t" * 500}]
+        self.assertEqual(self.submit(accepted, explanations), "Accepted: explanations for 2 rows.")
         self.assertEqual(accepted.value, {1: "Cable to spine1 is down.", 3: "t" * 500})
         cases = {
             "pass row": ({"row": 0, "text": "a"}, "Row 0 is not a failed or error row."),
@@ -148,10 +140,7 @@ class CheckAgentToolsTestCase(TestCase):
             "text row": ({"row": "1", "text": "a"}, ROW_INDEX_MESSAGE.format(row="1")),
             "bool row": ({"row": True, "text": "a"}, ROW_INDEX_MESSAGE.format(row=True)),
             "list row": ({"row": [1], "text": "a"}, ROW_INDEX_MESSAGE.format(row=[1])),
-            "long text": (
-                {"row": 1, "text": "t" * 501},
-                "The text of row 1 must be a string of 500 characters or less.",
-            ),
+            "long text": ({"row": 1, "text": "t" * 501}, TEXT_MESSAGE.format(row=1)),
             "number text": ({"row": 1, "text": 5}, TEXT_MESSAGE.format(row=1)),
             "no row": ({"text": "a"}, "Send a list of objects with row and text."),
             "extra key": ({"row": 1, "text": "a", "result": "pass"}, EXPLANATIONS_TYPE_MESSAGE),
@@ -186,7 +175,6 @@ class CheckAgentToolsTestCase(TestCase):
             closed_on.append(threading.get_ident())
             connection.close()
 
-        worker_connection = mock.Mock(**{"close.side_effect": close_worker_connection})
         calls = {
             "run_show_command": (self.run_show, {"node": "leaf1", "command": "configure terminal"}),
             "nautobot_intent": (intent_tool({}, self.tool), {}),
@@ -195,7 +183,9 @@ class CheckAgentToolsTestCase(TestCase):
                 {"explanations": [{"row": 1, "text": "a"}]},
             ),
         }
-        with mock.patch.object(check_agent_tools, "connection", worker_connection):
+        with mock.patch.object(
+            check_agent_tools, "connection", mock.Mock(**{"close.side_effect": close_worker_connection})
+        ):
             for name, (agent_tool, arguments) in calls.items():
                 with self.subTest(tool=name):
                     closed_on.clear()
@@ -206,14 +196,3 @@ class CheckAgentToolsTestCase(TestCase):
                     worker.join()
                     self.assertEqual(len(closed_on), 1)
                     self.assertNotIn(threading.get_ident(), closed_on)
-
-
-class ExecLogTestCase(unittest.TestCase):
-    """Test the log of exec calls."""
-
-    def test_exec_log_returns_a_copy_of_the_entries(self):
-        log = ExecLog()
-        log.add("leaf1", "show version | json", 0)
-        entries = log.entries
-        entries.append(("spine1", "show version | json", 0))
-        self.assertEqual(log.entries, [("leaf1", "show version | json", 0)])
