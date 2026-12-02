@@ -5,8 +5,11 @@ from typing import NamedTuple
 
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
+from django.template.defaultfilters import date as format_date
 from django.urls import reverse
-from django.utils.html import format_html
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from django.utils.html import format_html, format_html_join
 from django.utils.http import urlencode
 from nautobot.apps.ui import (
     Button,
@@ -30,6 +33,7 @@ from containerlab_orchestrator.destroy import DESTROY_STATUS_MESSAGE, DESTROY_ST
 from containerlab_orchestrator.graph import SKIPPED_LINKS_TEXT, STATE_GROUPS, lab_graph
 from containerlab_orchestrator.inspection import INSPECT_STATUS_MESSAGE, INSPECT_STATUSES
 from containerlab_orchestrator.jobs import DestroyLab, RedeployLab, lab_access_message
+from containerlab_orchestrator.lab_check import FAIL, INCOMPLETE, PASS, ROW_RESULTS
 from containerlab_orchestrator.redeploy import REDEPLOY_STATUS_MESSAGE, REDEPLOY_STATUSES
 from containerlab_orchestrator.sync import LAB_JOBS_MODULE, is_busy
 
@@ -47,6 +51,21 @@ GRAPH_YAML_LIMIT = 10_000_000
 GRAPH_CAPTION_TEXT = "The colors show the last stored state of each node. Run Inspect Lab to read the state again."
 GRAPH_NO_LIBRARY_TEXT = "The graph cannot load. The Nodes table on the main tab shows the same nodes."
 LARGE_GRAPH_TEXT = "The topology YAML has {size}. The graph shows a topology YAML of 10,000,000 characters or less."
+NO_CHECK_TEXT = "This lab has no check. Run Check Lab Against Intent."
+CHECK_COUNTS_TEXT = "{pass} passed, {fail} failed, {skipped} skipped, {error} errors."
+CHECK_BADGE_CLASSES = {PASS: "badge bg-success", FAIL: "badge bg-danger", INCOMPLETE: "badge bg-secondary"}
+"""The Bootstrap 5 badge class of each lab result."""
+CHECK_COLUMNS = {
+    "node": "Node",
+    "check": "Check",
+    "subject": "Subject",
+    "result": "Result",
+    "reason": "Reason",
+    "explanation": "Explanation",
+    "command": "Command",
+    "return_code": "Return code",
+}
+"""The key and the heading of each column of the check table."""
 
 
 class TopologyYamlPanel(ObjectTextPanel):
@@ -86,6 +105,52 @@ class TopologyGraphPanel(Panel):
             no_library_text=GRAPH_NO_LIBRARY_TEXT,
             skipped_text=SKIPPED_LINKS_TEXT.format(count=skipped) if skipped else "",
         )
+
+
+class LastCheckPanel(Panel):
+    """Show the stored check report of the lab as escaped text, or a message when the lab has no report."""
+
+    def render_body_content(self, context):
+        """Return the panel body for the check report of the lab in the context."""
+        check = context["object"].last_check
+        if not check:
+            return format_html("<p>{}</p>", NO_CHECK_TEXT)
+        counts = check.get("counts", {})
+        summary = format_html(
+            '<p><span class="{}">{}</span> {} &middot; Agent: {} &middot; <a href="{}">Job Result</a></p><p>{}</p>',
+            CHECK_BADGE_CLASSES.get(check.get("result"), "badge bg-secondary"),
+            check.get("result", ""),
+            _check_time(check.get("checked_at", "")),
+            check.get("agent", ""),
+            reverse("extras:jobresult", kwargs={"pk": check.get("job_result_id")}),
+            CHECK_COUNTS_TEXT.format(**{result: counts.get(result, 0) for result in ROW_RESULTS}),
+        )
+        headings = format_html_join("", "<th>{}</th>", ((heading,) for heading in CHECK_COLUMNS.values()))
+        cells = "".join("<td>{}</td>" for _ in CHECK_COLUMNS)
+        rows = format_html_join(
+            "",
+            f"<tr>{cells}</tr>",
+            ([_cell_text(row.get(key)) for key in CHECK_COLUMNS] for row in check.get("checks", [])),
+        )
+        return format_html(
+            '{}<table class="table table-hover"><thead><tr>{}</tr></thead><tbody>{}</tbody></table>',
+            summary,
+            headings,
+            rows,
+        )
+
+
+def _check_time(text):
+    """Return the stored check time in the date format of Nautobot, or the stored text if it is not a time."""
+    checked_at = parse_datetime(text)
+    if checked_at is None or timezone.is_naive(checked_at):
+        return text
+    return format_date(timezone.localtime(checked_at), "DATETIME_FORMAT")
+
+
+def _cell_text(value):
+    """Return the text of one table cell, with "" for a missing value."""
+    return "" if value is None else value
 
 
 class TopologyDownloadButton(Button):
@@ -417,6 +482,7 @@ class LabUIViewSet(NautobotUIViewSet):  # pylint: disable=too-many-ancestors
                 show_table_config_button=False,
                 select_related_fields=["status", "role", "device_type__manufacturer", "location"],
             ),
+            LastCheckPanel(weight=150, section=SectionChoices.FULL_WIDTH, label="Last check"),
             ObjectsTablePanel(
                 weight=200,
                 section=SectionChoices.FULL_WIDTH,

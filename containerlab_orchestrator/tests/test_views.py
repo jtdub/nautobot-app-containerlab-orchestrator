@@ -3,6 +3,7 @@
 import json
 import re
 import unittest
+import uuid
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
@@ -26,6 +27,7 @@ from containerlab_orchestrator.tests.fixtures import (
     create_labs,
     create_node_mappings,
 )
+from containerlab_orchestrator.views import NO_CHECK_TEXT
 
 HOST_LIST_URL_NAME = "plugins:containerlab_orchestrator:containerlabhost_list"
 NODE_MAPPING_LIST_URL_NAME = "plugins:containerlab_orchestrator:nodemapping_list"
@@ -992,6 +994,68 @@ class LabDetailPageTestCase(TestCase):
 
         self.assertBodyContains(response, "node-20")
         self.assertLessEqual(len(many_rows), len(few_rows))
+
+    def get_last_check_card(self):
+        """Return the HTML of the Last check card of the lab-a (clab01) page."""
+        body = self.get_lab_a_page().content.decode()
+        start = body.index("<strong>LAST CHECK</strong>")
+        return body[start : body.find("card-header", start)]
+
+    def store_check(self, **changes):
+        """Store a fail report with one failed row on lab-a, with the given changes, and return the Job Result ID."""
+        job_result_id = str(uuid.uuid4())
+        row = {
+            "node": "leaf1",
+            "check": "interface",
+            "subject": "Ethernet1",
+            "result": "fail",
+            "reason": "Ethernet1 is down. Nautobot has it enabled.",
+            "command": "show interfaces status | json",
+            "return_code": 0,
+            "explanation": "The peer port is shut.",
+        }
+        check = {
+            "result": "fail",
+            "checked_at": "2026-12-01T09:30:00+00:00",
+            "agent": "Lab checker",
+            "job_result_id": job_result_id,
+            "counts": {"pass": 3, "fail": 1, "skipped": 2, "error": 0},
+            "checks": [{**row, **changes}],
+        }
+        Lab.objects.filter(pk=self.lab_a.pk).update(last_check=check)
+        return job_result_id
+
+    def test_lab_page_shows_the_last_check_panel_and_the_empty_text(self):
+        with self.subTest(case="no check"):
+            self.assertIn(NO_CHECK_TEXT, self.get_last_check_card())
+        self.store_check()
+        card = self.get_last_check_card()
+        for text in (
+            '<span class="badge bg-danger">fail</span>',
+            "Dec. 1, 2026",
+            "Lab checker",
+            "3 passed, 1 failed, 2 skipped, 0 errors.",
+            "<th>Return code</th>",
+            "<td>leaf1</td>",
+            "<td>Ethernet1 is down. Nautobot has it enabled.</td>",
+            "<td>The peer port is shut.</td>",
+            "<td>show interfaces status | json</td>",
+            "<td>0</td>",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(text, card)
+        self.assertNotIn(NO_CHECK_TEXT, card)
+
+    def test_last_check_panel_escapes_html_and_links_the_job_result(self):
+        script = "<script>alert(1)</script>"
+        job_result_id = self.store_check(node=script, reason=script, explanation=f"<b>{script}</b>")
+
+        card = self.get_last_check_card()
+
+        self.assertNotIn(script, card)
+        self.assertNotIn("<b>", card)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", card)
+        self.assertIn(f'href="{reverse("extras:jobresult", kwargs={"pk": job_result_id})}"', card)
 
     def test_lab_node_url_opens_lab_page(self):
         node = LabNode.objects.get(lab=self.lab_a, node_name="stub-wan1")
