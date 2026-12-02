@@ -1,3 +1,3 @@
-Added the extra_show_commands setting, which adds exact show commands for a node kind to the allow list of the exec tools.
+Added the extra_show_commands and max_check_nodes settings, which set the allowed show commands and the node limit of a lab check.
 Added the clab_run_show_command AI tool, which runs one allowed show command on one node of a deployed lab that you can view.
 Added a Last check panel to the lab page. A deploy, a destroy, or a status change away from Deployed clears it.
