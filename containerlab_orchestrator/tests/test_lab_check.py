@@ -336,7 +336,13 @@ class LabIntentTestCase(TopologyTestCase):
                 "nos_name": "Ethernet1",
                 "enabled": True,
                 "mgmt_only": False,
-                "peer": {"node": "arista2", "device": "arista2", "interface": "GigabitEthernet0/2", "checkable": True},
+                "peer": {
+                    "node": "arista2",
+                    "device": "arista2",
+                    "interface": "GigabitEthernet0/2",
+                    "nos_name": "Ethernet2",
+                    "checkable": True,
+                },
             },
         )
         nokia = self.interfaces(intent, "nokia1")["ethernet-1/1"]
@@ -388,7 +394,7 @@ class LabIntentTestCase(TopologyTestCase):
 
         self.assertEqual(
             self.interfaces(intent, "arista1")["GigabitEthernet0/10"]["peer"],
-            {"node": "host1", "device": "host1", "interface": "eth0", "checkable": False},
+            {"node": "host1", "device": "host1", "interface": "eth0", "nos_name": "eth1", "checkable": False},
         )
         self.assertEqual(
             self.interfaces(intent, "arista2")["GigabitEthernet0/1"]["peer"],
@@ -401,7 +407,13 @@ class LabIntentTestCase(TopologyTestCase):
         self.assertEqual(list(intent), ["arista1", "nokia1"])
         self.assertEqual(
             self.interfaces(intent, "arista1")["GigabitEthernet0/1"]["peer"],
-            {"node": "arista2", "device": "arista2", "interface": "GigabitEthernet0/2", "checkable": False},
+            {
+                "node": "arista2",
+                "device": "arista2",
+                "interface": "GigabitEthernet0/2",
+                "nos_name": "Ethernet2",
+                "checkable": False,
+            },
         )
 
     def test_intent_text_marks_a_cut_intent(self):

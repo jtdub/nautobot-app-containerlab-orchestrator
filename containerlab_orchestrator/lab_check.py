@@ -168,6 +168,7 @@ def _peer_intents(pairs, nodes, running_names, container_names):
                 "node": far_node.node_name,
                 "device": far_node.device.name,
                 "interface": far.name,
+                "nos_name": nos_name(far_node.kind, container_names[far]),
                 "checkable": not skip_reason(far_node, running_names),
             }
     return peers
