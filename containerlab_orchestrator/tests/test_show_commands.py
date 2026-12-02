@@ -27,7 +27,7 @@ from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
 APP_PACKAGE = "containerlab_orchestrator"
 APP_DIR = Path(show_commands.__file__).resolve().parent
 AI_MODELS_PACKAGE = "nautobot_ai_models"
-LAB_CHECK_MODULES = ("show_commands.py", "lab_check.py", "check_rules.py")
+LAB_CHECK_MODULES = ("show_commands.py", "lab_check.py", "check_rules.py", "check_agent_tools.py")
 """The lab check modules that must load with no AI module."""
 
 
