@@ -189,7 +189,10 @@ class SessionRulesTestCase(SimpleTestCase):
         found = outputs(bgp=bgp({"10.1.0.0": {"peerState": "Established"}, "10.1.0.8": {"peerState": "Active"}}))
         self.assertEqual(
             rows_of(intent(), found),
-            [("bgp", "10.1.0.0", "pass", ""), ("bgp", "10.1.0.8", "fail", "BGP peer 10.1.0.8 is Active.")],
+            [
+                ("bgp", "10.1.0.0", "pass", ""),
+                ("bgp", "10.1.0.8", "fail", "BGP peer 10.1.0.8 is Active. Expected Established."),
+            ],
         )
 
     def test_bgp_admin_down_is_skipped(self):
@@ -203,8 +206,8 @@ class SessionRulesTestCase(SimpleTestCase):
             rows_of(intent(), found),
             [
                 ("ospf", "10.0.0.1", "pass", ""),
-                ("ospf", "10.0.0.2", "fail", "OSPF neighbor 10.0.0.2 on Ethernet49 is init."),
-                ("ospf", "10.0.0.3", "fail", "OSPF neighbor 10.0.0.3 on Ethernet49 is 2Ways."),
+                ("ospf", "10.0.0.2", "fail", "OSPF neighbor 10.0.0.2 on Ethernet49 is init. Expected Full."),
+                ("ospf", "10.0.0.3", "fail", "OSPF neighbor 10.0.0.3 on Ethernet49 is 2Ways. Expected Full."),
             ],
         )
 
@@ -423,7 +426,7 @@ class SrlinuxTestCase(SimpleTestCase):
                 },
                 [
                     ("bgp", "pass", ""),
-                    ("bgp", "fail", "BGP peer 10.0.0.3 is active."),
+                    ("bgp", "fail", "BGP peer 10.0.0.3 is active. Expected Established."),
                     ("bgp", "skipped", "BGP peer 10.0.0.5 is admin down."),
                 ],
             ),
@@ -432,8 +435,8 @@ class SrlinuxTestCase(SimpleTestCase):
                 {"ospf": srl_ospf(("10.255.0.2", "full"), ("10.255.0.3", "init"), ("10.255.0.4", "two-way"))},
                 [
                     ("ospf", "pass", ""),
-                    ("ospf", "fail", "OSPF neighbor 10.255.0.3 on ethernet-1/49.0 is init."),
-                    ("ospf", "fail", "OSPF neighbor 10.255.0.4 on ethernet-1/49.0 is two-way."),
+                    ("ospf", "fail", "OSPF neighbor 10.255.0.3 on ethernet-1/49.0 is init. Expected Full."),
+                    ("ospf", "fail", "OSPF neighbor 10.255.0.4 on ethernet-1/49.0 is two-way. Expected Full."),
                 ],
             ),
             "null system name": (
