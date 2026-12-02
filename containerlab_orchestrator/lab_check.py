@@ -3,6 +3,8 @@
 This module imports no AI module, so the app loads it when the AI integration is off.
 """
 
+import json
+import re
 from collections import Counter
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -10,10 +12,12 @@ from django.db import transaction
 from nautobot.apps.config import get_app_settings_or_config
 
 from containerlab_orchestrator.choices import LabStatusChoices
-from containerlab_orchestrator.constants import APP_NAME
+from containerlab_orchestrator.constants import APP_NAME, TEXT_LIMIT
 from containerlab_orchestrator.deploy import lock_lab
 from containerlab_orchestrator.inspection import read_containers
+from containerlab_orchestrator.mapper import resolve_mapping
 from containerlab_orchestrator.show_commands import WRAPPERS
+from containerlab_orchestrator.topology import SRL_KINDS, _node_names, _node_order, _stub_links, linkable_cables
 
 CHECKS = ("lldp", "interface", "bgp", "ospf")
 """The checks of each node, in report order."""
@@ -48,11 +52,19 @@ CHECK_LAB_DELETED_MESSAGE = "Lab {lab} was deleted during the check. The Job wro
 CHECK_CHANGED_MESSAGE = "Lab {lab} changed during the check. The Job wrote no report. Run the Job again."
 """The error for a lab that changed or left the Deployed status during the check."""
 
-TOO_MANY_NODES_MESSAGE = "Lab {lab} has {count} nodes to check. The limit is {limit}. Raise the max_check_nodes setting."
+TOO_MANY_NODES_MESSAGE = (
+    "Lab {lab} has {count} nodes to check. The limit is {limit}. Raise the max_check_nodes setting."
+)
 """The error for a lab with more checkable nodes than the max_check_nodes setting allows."""
 
 NODE_LIMIT_SETTING_MESSAGE = "The max_check_nodes setting must be an integer of 1 or more."
 """The error for a max_check_nodes setting that is not valid."""
+
+CEOS_PORT = re.compile(r"eth(\d+)")
+"""A ceos container interface name, which the node calls EthernetN."""
+
+SRL_PORT = re.compile(r"e(\d+)-(\d+)")
+"""An SR Linux container interface name eA-B, which the node calls ethernet-A/B."""
 
 
 def skip_reason(node, running_names):
@@ -123,6 +135,89 @@ def check_node_limit(lab, count):
         raise ImproperlyConfigured(NODE_LIMIT_SETTING_MESSAGE)
     if count > limit:
         raise ValidationError(TOO_MANY_NODES_MESSAGE.format(lab=lab, count=count, limit=limit))
+
+
+def nos_name(kind, container_name):
+    """Return the name of the interface on the node: EthernetN for ceos ethN, ethernet-A/B for SR Linux eA-B."""
+    kind = kind.lower()
+    if kind == "ceos" and (match := CEOS_PORT.fullmatch(container_name)):
+        return f"Ethernet{match[1]}"
+    if kind in SRL_KINDS and (match := SRL_PORT.fullmatch(container_name)):
+        return f"ethernet-{match[1]}/{match[2]}"
+    return container_name
+
+
+def _has_commands(node):
+    """Return True if the kind of the node has a CLI wrapper."""
+    return node.kind.lower() in WRAPPERS
+
+
+def _cable_peers(pairs, nodes, stub_names, container_names):
+    """Return the peer intent of each linked interface, with the builder rule that a link needs a name on each end."""
+    peers = {}
+    for pair in pairs:
+        ends = [pair.local, pair.far] if pair.internal else [pair.local]
+        if any(end not in container_names for end in ends):
+            continue
+        if not pair.internal:
+            peers[pair.local] = {"stub": True, "node": stub_names[pair.far.parent.pk]}
+            continue
+        for end, far in ((pair.local, pair.far), (pair.far, pair.local)):
+            far_node = nodes[far.parent.pk]
+            peers[end] = {
+                "node": far_node.node_name,
+                "device": far_node.device.name,
+                "interface": far.name,
+                "checkable": _has_commands(far_node),
+            }
+    return peers
+
+
+def lab_intent(lab, user):
+    """Return the Nautobot intent of each checkable kind of node of the lab, by node name.
+
+    The intent uses the cable rules of the topology builder. A peer device that the user cannot view is
+    `{"hidden": true}`, with no name. The intent does not read the host, so a node that does not run is in it.
+
+    Raises:
+        ImproperlyConfigured: If a device has no mapping and the default_node_mapping setting is not valid.
+    """
+    nodes = {
+        node.device_id: node
+        for node in lab.lab_nodes.filter(is_stub=False, device__isnull=False).select_related("device")
+    }
+    devices = sorted((node.device for node in nodes.values()), key=_node_order)
+    mappings = {device.pk: resolve_mapping(device) for device in devices}
+    pairs, container_names = linkable_cables(devices, mappings, user, [])
+    stub_names, _ = _node_names(devices, list(_stub_links(pairs, container_names, [])))
+    linked = {end for pair in pairs for end in (pair.local, pair.far)}
+    peers = {interface: {"hidden": True} for interface in container_names.keys() - linked}
+    peers.update(_cable_peers(pairs, nodes, stub_names, container_names))
+    intent = {
+        node.node_name: {"node": node.node_name, "device": node.device.name, "kind": node.kind, "interfaces": []}
+        for node in sorted(nodes.values(), key=lambda node: node.node_name)
+        if _has_commands(node)
+    }
+    for interface, peer in peers.items():
+        node = nodes[interface.parent.pk]
+        if node.node_name in intent:
+            intent[node.node_name]["interfaces"].append(
+                {
+                    "name": interface.name,
+                    "container_name": container_names[interface],
+                    "nos_name": nos_name(node.kind, container_names[interface]),
+                    "enabled": interface.enabled,
+                    "mgmt_only": interface.mgmt_only,
+                    "peer": peer,
+                }
+            )
+    return intent
+
+
+def intent_text(intent):
+    """Return the intent as JSON text of TEXT_LIMIT characters or less, and True if the text is cut."""
+    text = json.dumps(intent)
+    return text[:TEXT_LIMIT], len(text) > TEXT_LIMIT
 
 
 def lab_result(rows, checkable_count):
