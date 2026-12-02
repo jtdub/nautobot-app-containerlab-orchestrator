@@ -27,7 +27,7 @@ from containerlab_orchestrator.check_agent_tools import (
 from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiError
 from containerlab_orchestrator.constants import AI_TOOL_READ_TIMEOUT
-from containerlab_orchestrator.lab_check import ERROR, FAIL, PASS, SKIPPED, intent_text
+from containerlab_orchestrator.lab_check import CHECK_LAB_DELETED_MESSAGE, ERROR, FAIL, PASS, SKIPPED, intent_text
 from containerlab_orchestrator.models import Lab, LabNode
 from containerlab_orchestrator.show_commands import allowed_commands
 from containerlab_orchestrator.tests.fixtures import (
@@ -98,25 +98,23 @@ class CheckAgentToolsTestCase(TestCase):
         self.assertEqual(
             self.show("leaf1", "show version | json"), "Lab lab-a is Built. Show commands run only on a Deployed lab."
         )
+        Lab.objects.filter(pk=self.lab_a.pk).delete()
+        self.assertEqual(self.show("leaf1", "show version | json"), CHECK_LAB_DELETED_MESSAGE.format(lab="lab-a"))
         self.client_class.assert_not_called()
         self.assertEqual(self.log.entries, [])
 
     def test_lab_exec_tool_cuts_output_at_8000_and_logs_each_call(self):
         self.assertEqual(AGENT_TEXT_LIMIT, 8000)
-        self.host_client.exec.side_effect = [
-            exec_response("clab-lab-a-leaf1", stdout="o" * 8001, stderr="e" * 8000),
-            ClabApiError("Host clab01: POST /api/v1/labs/lab-a/exec returned HTTP 404: node not found"),
-        ]
+        host_error = "Host clab01: POST /api/v1/labs/lab-a/exec returned HTTP 404: node not found"
+        response = exec_response("clab-lab-a-leaf1", stdout="o" * 8001, stderr="e" * 8000)
+        self.host_client.exec.side_effect = [response, ClabApiError(host_error)]
         output = json.loads(self.show("leaf1", " show version | json "))
         expected = {"lab": "lab-a", "node": "leaf1", "command": "show version | json", "return_code": 0}
         expected |= {"stdout": "o" * 8000, "stderr": "e" * 8000, "stdout_truncated": True, "stderr_truncated": False}
         self.assertEqual(output, expected)
         self.client_class.assert_called_with(self.lab_a.host, read_timeout=AI_TOOL_READ_TIMEOUT)
         self.host_client.exec.assert_called_with("lab-a", "leaf1", "Cli -p 15 -c 'show version | json'")
-        self.assertEqual(
-            self.show("spine1", "show lldp neighbors | json"),
-            "Host clab01: POST /api/v1/labs/lab-a/exec returned HTTP 404: node not found",
-        )
+        self.assertEqual(self.show("spine1", "show lldp neighbors | json"), host_error)
         self.assertEqual(self.host_client.close.call_count, 2)
         self.assertEqual(
             self.log.entries, [("leaf1", "show version | json", 0), ("spine1", "show lldp neighbors | json", None)]
@@ -160,6 +158,8 @@ class CheckAgentToolsTestCase(TestCase):
         self.assertEqual(accepted.value, {1: "First."})
         self.submit(accepted, [{"row": 3, "text": "Third."}])
         self.assertEqual(accepted.value, {3: "Third."})
+        self.assertEqual(self.submit(accepted, []), "Accepted: explanations for 0 rows.")
+        self.assertEqual(accepted.value, {})
 
     def test_intent_tool_returns_the_intent_text(self):
         intent = {"lab": "lab-a", "nodes": [{"node": "leaf1", "device": "leaf1", "kind": "ceos", "interfaces": []}]}
