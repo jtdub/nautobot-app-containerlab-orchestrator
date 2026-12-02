@@ -1245,6 +1245,62 @@ Set the soft time limit to the worst case + 100, and the hard time limit to 100 
 the edit page of the job. If the soft time limit stops the job, each lab with no result line gets `Lab <lab> on host
 <host>: the job time limit stopped the job before it logged a result for this lab. Run Inspect Lab to check the lab.`
 
+### Check a lab against intent
+
+The Check Lab Against Intent job compares a Deployed lab with the data in Nautobot. It writes a report to the lab.
+The main tab of the lab page shows the last report in the "Last check" panel. A lab with no report shows "This lab
+has no check. Run Check Lab Against Intent."
+
+#### The Last check panel
+
+The top of the panel shows:
+
+- A badge with the result of the lab.
+- The time of the check and the name of the agent.
+- A "Job Result" link to the job result of the check.
+- The count of the rows for each row result, for example `12 passed, 1 failed, 4 skipped, 0 errors.`
+
+| Lab result | Meaning |
+|---|---|
+| `pass` | No row failed, no row is an error, and the job checked one node or more. |
+| `fail` | One row or more failed. |
+| `incomplete` | No row failed. The job checked no node, or one row or more is an error. |
+
+The table of the panel has one row for each check:
+
+| Column | What it shows |
+|---|---|
+| Node | The node name in the lab. |
+| Check | `lldp`, `interface`, `bgp`, or `ospf`. |
+| Subject | The interface, the peer, or the neighbor of the check. |
+| Result | `pass`, `fail`, `skipped`, or `error`. |
+| Reason | Why the row has this result. |
+| Explanation | The text of the agent for a `fail` or `error` row. It is empty when the agent gave no text. |
+| Command | The show command that the job ran. |
+| Return code | The return code of the command. |
+
+A node that the job cannot check gets one `skipped` row, with one of these reasons:
+
+| Reason | Cause |
+|---|---|
+| `Node <node> has kind <kind>, which has no allowed show commands.` | The node is a stub node, or its kind has no allowed show commands. |
+| `Node <node> has no device in Nautobot.` | The device of the node was deleted. |
+| `Node <node> does not run on the host.` | The container of the node does not run now. |
+
+The panel shows all stored text as plain text. The labs REST API returns the report in the read-only field
+`last_check`.
+
+#### When the report is cleared
+
+A report shows the lab as it was at the time of the check. These jobs clear the report, so the panel never shows a
+report of old containers:
+
+- Deploy Lab and Redeploy Lab, when they succeed and when they fail.
+- Destroy Lab, when it succeeds and when it fails.
+- Inspect Lab and Sync Labs, when they set a status other than Deployed.
+
+An edit of the lab does not change the report.
+
 ### Startup configs
 
 The topology builder can give each lab node a startup config from Nautobot data. The topology builder makes the
