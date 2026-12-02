@@ -2,14 +2,17 @@
 
 import uuid
 from datetime import datetime, timezone
+from unittest import mock
 
-from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from nautobot.apps.testing import TestCase
 from nautobot.extras.models import Status
 
 from containerlab_orchestrator.choices import LabStatusChoices
+from containerlab_orchestrator.constants import APP_NAME
+from containerlab_orchestrator.inspection import Found, InspectRead
 from containerlab_orchestrator.lab_check import (
     CHECK_CHANGED_MESSAGE,
     CHECK_LAB_DELETED_MESSAGE,
@@ -17,15 +20,21 @@ from containerlab_orchestrator.lab_check import (
     INCOMPLETE,
     NO_COMMANDS_MESSAGE,
     NO_DEVICE_MESSAGE,
+    NODE_LIMIT_SETTING_MESSAGE,
     NOT_RUNNING_MESSAGE,
     PASS,
+    SKIPPED,
+    TOO_MANY_NODES_MESSAGE,
+    check_node_limit,
+    checkable_nodes,
     lab_result,
+    live_states,
     report,
     skip_reason,
     write_check_report,
 )
 from containerlab_orchestrator.models import Lab, LabNode
-from containerlab_orchestrator.tests.fixtures import create_containerlab_hosts
+from containerlab_orchestrator.tests.fixtures import create_containerlab_hosts, create_lab_devices
 from containerlab_orchestrator.tests.test_views import LAB_DETAIL_PERMISSIONS, create_lab_view_data
 from containerlab_orchestrator.views import NO_CHECK_TEXT
 
@@ -66,6 +75,41 @@ class SkipReasonTestCase(SimpleTestCase):
         for case, (node, expected) in cases.items():
             with self.subTest(case=case):
                 self.assertEqual(skip_reason(node, {"leaf1", "wan1", "host1"}), expected)
+
+
+class LiveStateTestCase(SimpleTestCase):
+    """Test the read of the live containers and the node limit. SimpleTestCase refuses each database query."""
+
+    def test_live_states_reads_the_containers_and_writes_nothing(self):
+        client, lab = mock.Mock(), Lab(name="check-lab")
+        containers = [
+            {"nodeName": "leaf1", "state": "running"},
+            {"nodeName": "leaf2", "state": "exited"},
+            {"state": "running"},
+            "not a container",
+        ]
+        with mock.patch(
+            "containerlab_orchestrator.lab_check.read_containers",
+            return_value=InspectRead(containers, Found.LISTED, []),
+        ) as read:
+            states = live_states(client, lab)
+
+        read.assert_called_once_with(client, lab)
+        self.assertEqual(states, {"leaf1": "running", "leaf2": "exited"})
+
+    def test_check_node_limit_refuses_more_nodes_than_the_setting(self):
+        lab = Lab(name="check-lab")
+        with override_settings(PLUGINS_CONFIG={APP_NAME: {"max_check_nodes": 2}}):
+            check_node_limit(lab, 2)
+            with self.assertRaisesMessage(
+                ValidationError, TOO_MANY_NODES_MESSAGE.format(lab=lab, count=3, limit=2)
+            ):
+                check_node_limit(lab, 3)
+        for value in (0, True, "20"):
+            with self.subTest(value=value):
+                with override_settings(PLUGINS_CONFIG={APP_NAME: {"max_check_nodes": value}}):
+                    with self.assertRaisesMessage(ImproperlyConfigured, NODE_LIMIT_SETTING_MESSAGE):
+                        check_node_limit(lab, 1)
 
 
 class LabResultTestCase(SimpleTestCase):
@@ -146,6 +190,30 @@ class WriteCheckReportTestCase(TestCase):
             Lab.objects.filter(pk=self.lab.pk).delete()
             with self.assertRaisesMessage(ValidationError, CHECK_LAB_DELETED_MESSAGE.format(lab=self.lab)):
                 write_check_report(self.lab, STORED_REPORT, started)
+
+    def test_checkable_nodes_gives_skipped_rows_for_each_other_node(self):
+        device = create_lab_devices()["leaf1"]
+        for name, kind, extra in (
+            ("leaf1", "ceos", {"device": device}),
+            ("leaf2", "srl", {"device": device}),
+            ("host1", "linux", {"device": device}),
+            ("stub-wan1", "linux", {"is_stub": True}),
+            ("spine1", "ceos", {}),
+        ):
+            LabNode.objects.create(lab=self.lab, node_name=name, kind=kind, image="ceos:4.37.0F", **extra)
+
+        nodes, rows = checkable_nodes(self.lab, {"leaf1", "host1", "stub-wan1", "spine1"})
+
+        self.assertEqual([node.node_name for node in nodes], ["leaf1"])
+        self.assertEqual(
+            [(row["node"], row["result"], row["reason"]) for row in rows],
+            [
+                ("host1", SKIPPED, NO_COMMANDS_MESSAGE.format(node="host1", kind="linux")),
+                ("leaf2", SKIPPED, NOT_RUNNING_MESSAGE.format(node="leaf2")),
+                ("spine1", SKIPPED, NO_DEVICE_MESSAGE.format(node="spine1")),
+                ("stub-wan1", SKIPPED, NO_COMMANDS_MESSAGE.format(node="stub-wan1", kind="linux")),
+            ],
+        )
 
     def test_lab_save_keeps_last_check(self):
         Lab.objects.filter(pk=self.lab.pk).update(last_check=STORED_REPORT)

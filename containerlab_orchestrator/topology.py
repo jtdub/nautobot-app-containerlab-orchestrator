@@ -570,10 +570,17 @@ def _device_nodes(devices, warnings):
     return device_nodes, mappings
 
 
-def _linkable_cables(devices, mappings, user, warnings):
-    """Return the CablePair list of the devices and the container name of each linked interface."""
+def linkable_cables(devices, mappings, user, warnings):
+    """Return the CablePair list of the devices and the container name of each linked interface.
+
+    The container names also hold the local interfaces of the cables to the devices that the user cannot view.
+    """
     pairs, hidden_locals = _collect_cables(devices, user, warnings)
     return pairs, _link_names(mappings, pairs, hidden_locals, warnings)
+
+
+_linkable_cables = linkable_cables
+"""The old name of linkable_cables."""
 
 
 def _interface_maps(mappings, container_names):
@@ -609,7 +616,7 @@ def _add_startup_configs(context, device_nodes, mappings, container_names, warni
 def _nodes_and_links(context, warnings):
     """Return the nodes with no address, the links, and the device of each node name, with None for a stub."""
     device_nodes, mappings = _device_nodes(context.devices, warnings)
-    pairs, container_names = _linkable_cables(context.devices, mappings, context.user, warnings)
+    pairs, container_names = linkable_cables(context.devices, mappings, context.user, warnings)
     _add_startup_configs(context, device_nodes, mappings, container_names, warnings)
     stub_warnings = []
     stubs = _stub_links(pairs, container_names, stub_warnings)

@@ -5,11 +5,14 @@ This module imports no AI module, so the app loads it when the AI integration is
 
 from collections import Counter
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
+from nautobot.apps.config import get_app_settings_or_config
 
 from containerlab_orchestrator.choices import LabStatusChoices
+from containerlab_orchestrator.constants import APP_NAME
 from containerlab_orchestrator.deploy import lock_lab
+from containerlab_orchestrator.inspection import read_containers
 from containerlab_orchestrator.show_commands import WRAPPERS
 
 CHECKS = ("lldp", "interface", "bgp", "ospf")
@@ -45,6 +48,12 @@ CHECK_LAB_DELETED_MESSAGE = "Lab {lab} was deleted during the check. The Job wro
 CHECK_CHANGED_MESSAGE = "Lab {lab} changed during the check. The Job wrote no report. Run the Job again."
 """The error for a lab that changed or left the Deployed status during the check."""
 
+TOO_MANY_NODES_MESSAGE = "Lab {lab} has {count} nodes to check. The limit is {limit}. Raise the max_check_nodes setting."
+"""The error for a lab with more checkable nodes than the max_check_nodes setting allows."""
+
+NODE_LIMIT_SETTING_MESSAGE = "The max_check_nodes setting must be an integer of 1 or more."
+"""The error for a max_check_nodes setting that is not valid."""
+
 
 def skip_reason(node, running_names):
     """Return the reason that the node is not checkable, or "" for a checkable node.
@@ -64,6 +73,56 @@ def skip_reason(node, running_names):
     if node.node_name not in running_names:
         return NOT_RUNNING_MESSAGE.format(node=node.node_name)
     return ""
+
+
+def live_states(client, lab):
+    """Return the container state of each node name that the host lists for the lab. Write nothing.
+
+    Raises:
+        ValidationError: If the inspect call fails, as `read_containers` raises it.
+    """
+    return {
+        container["nodeName"]: container.get("state")
+        for container in read_containers(client, lab).containers
+        if isinstance(container, dict) and isinstance(container.get("nodeName"), str)
+    }
+
+
+def checkable_nodes(lab, running_names):
+    """Return the checkable nodes of the lab, and one skipped row for each other node, in node name order."""
+    nodes = []
+    rows = []
+    for node in lab.lab_nodes.order_by("node_name"):
+        reason = skip_reason(node, running_names)
+        if reason:
+            rows.append(
+                {
+                    "node": node.node_name,
+                    "check": "",
+                    "subject": node.node_name,
+                    "result": SKIPPED,
+                    "reason": reason,
+                    "command": "",
+                    "return_code": None,
+                }
+            )
+        else:
+            nodes.append(node)
+    return nodes, rows
+
+
+def check_node_limit(lab, count):
+    """Refuse a check of more nodes than the max_check_nodes setting allows.
+
+    Raises:
+        ImproperlyConfigured: If the setting is not an integer of 1 or more.
+        ValidationError: If the count is more than the setting.
+    """
+    limit = get_app_settings_or_config(APP_NAME, "max_check_nodes")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ImproperlyConfigured(NODE_LIMIT_SETTING_MESSAGE)
+    if count > limit:
+        raise ValidationError(TOO_MANY_NODES_MESSAGE.format(lab=lab, count=count, limit=limit))
 
 
 def lab_result(rows, checkable_count):
