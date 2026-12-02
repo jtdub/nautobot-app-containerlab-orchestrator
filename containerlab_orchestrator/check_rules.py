@@ -65,9 +65,7 @@ def _ceos_ospf(data):
     ]
 
 
-PARSERS = {
-    "ceos": {"lldp": _ceos_lldp, "interface": _ceos_interfaces, "bgp": _ceos_bgp, "ospf": _ceos_ospf},
-}
+PARSERS = {"ceos": {"lldp": _ceos_lldp, "interface": _ceos_interfaces, "bgp": _ceos_bgp, "ospf": _ceos_ospf}}
 """The parser of each check, by command list. Each parser reads the JSON output of one default command."""
 
 CHECK_COMMANDS = {"ceos": dict(zip(CHECKS, DEFAULT_COMMANDS["ceos"]))}
@@ -128,47 +126,31 @@ def _lldp_rows(row, neighbors, interfaces, linked_nos_names):
 
 
 def _interface_rows(row, states, interfaces):
-    """Return one row for each linked interface that is not management-only."""
+    """Return one row for each linked interface that is not management-only. A port that the node does not show is down."""
     rows = []
-    for interface in interfaces:
-        if interface["mgmt_only"]:
-            continue
-        port = interface["nos_name"]
+    for interface in (interface for interface in interfaces if not interface["mgmt_only"]):
+        port, enabled = interface["nos_name"], interface["enabled"]
         oper_up = states.get(port, (False, False))[1]
-        if interface["enabled"] and not oper_up:
-            rows.append(row(port, FAIL, INTERFACE_DOWN_MESSAGE.format(port=port)))
-        elif oper_up and not interface["enabled"]:
-            rows.append(row(port, FAIL, INTERFACE_UP_MESSAGE.format(port=port)))
-        else:
-            rows.append(row(port, PASS, ""))
+        message = "" if oper_up == enabled else (INTERFACE_DOWN_MESSAGE if enabled else INTERFACE_UP_MESSAGE)
+        rows.append(row(port, FAIL if message else PASS, message.format(port=port)))
     return rows
 
 
-def _bgp_rows(row, sessions):
-    """Return one row for each BGP session: pass when Established, skipped when admin down, else fail."""
-    rows = []
-    for peer, state, admin_down in sessions:
-        if admin_down:
-            rows.append(row(peer, SKIPPED, BGP_ADMIN_DOWN_MESSAGE.format(peer=peer)))
-        elif state.lower() == BGP_ESTABLISHED:
-            rows.append(row(peer, PASS, ""))
-        else:
-            rows.append(row(peer, FAIL, BGP_STATE_MESSAGE.format(peer=peer, state=state)))
-    return rows
+def _bgp_row(row, peer, state, admin_down):
+    """Return the row of one BGP session: pass when Established, skipped when admin down, else fail."""
+    if admin_down:
+        return row(peer, SKIPPED, BGP_ADMIN_DOWN_MESSAGE.format(peer=peer))
+    if state.lower() == BGP_ESTABLISHED:
+        return row(peer, PASS, "")
+    return row(peer, FAIL, BGP_STATE_MESSAGE.format(peer=peer, state=state))
 
 
-def _ospf_rows(row, neighbors):
-    """Return one row for each OSPF neighbor: pass when Full, or 2-Way with a neighbor that is not DR or BDR."""
-    rows = []
-    for neighbor_id, interface, state, role in neighbors:
-        normal_state = state.lower().replace("-", "").replace(" ", "")
-        if normal_state == OSPF_FULL or (normal_state in OSPF_TWO_WAY and role.lower() not in DR_ROLES):
-            rows.append(row(neighbor_id, PASS, ""))
-        else:
-            rows.append(
-                row(neighbor_id, FAIL, OSPF_STATE_MESSAGE.format(id=neighbor_id, interface=interface, state=state))
-            )
-    return rows
+def _ospf_row(row, neighbor_id, interface, state, role):
+    """Return the row of one OSPF neighbor: pass when Full, or 2-Way with a neighbor that is not DR or BDR."""
+    normal_state = state.lower().replace("-", "").replace(" ", "")
+    if normal_state == OSPF_FULL or (normal_state in OSPF_TWO_WAY and role.lower() not in DR_ROLES):
+        return row(neighbor_id, PASS, "")
+    return row(neighbor_id, FAIL, OSPF_STATE_MESSAGE.format(id=neighbor_id, interface=interface, state=state))
 
 
 def _parsed(node, command, output, parser):
@@ -179,16 +161,13 @@ def _parsed(node, command, output, parser):
     """
     if isinstance(output, str):
         return None, output, None
-    if output.return_code != 0:
-        return (
-            None,
-            COMMAND_ERROR_MESSAGE.format(command=command, node=node, code=output.return_code),
-            output.return_code,
-        )
+    code = output.return_code
+    if code != 0:
+        return None, COMMAND_ERROR_MESSAGE.format(command=command, node=node, code=code), code
     try:
-        return parser(json.loads(output.stdout)), "", output.return_code
+        return parser(json.loads(output.stdout)), "", code
     except (ValueError, KeyError, TypeError, AttributeError):
-        return None, UNREADABLE_OUTPUT_MESSAGE.format(command=command, node=node), output.return_code
+        return None, UNREADABLE_OUTPUT_MESSAGE.format(command=command, node=node), code
 
 
 def node_rows(node, kind, intent_node, outputs, ports):
@@ -215,7 +194,7 @@ def node_rows(node, kind, intent_node, outputs, ports):
         elif check == "interface":
             rows.extend(_interface_rows(row, parsed, interfaces))
         elif check == "bgp":
-            rows.extend(_bgp_rows(row, parsed))
+            rows.extend(_bgp_row(row, *session) for session in parsed)
         else:
-            rows.extend(_ospf_rows(row, parsed))
+            rows.extend(_ospf_row(row, *neighbor) for neighbor in parsed)
     return rows

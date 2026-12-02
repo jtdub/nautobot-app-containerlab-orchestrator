@@ -5,25 +5,15 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
-from containerlab_orchestrator.check_rules import (
-    COMMAND_ERROR_MESSAGE,
-    PARSERS,
-    UNREADABLE_OUTPUT_MESSAGE,
-    linked_ports,
-    node_rows,
-)
+from containerlab_orchestrator import check_rules
+from containerlab_orchestrator.check_rules import PARSERS, linked_ports, node_rows
 from containerlab_orchestrator.show_commands import DEFAULT_COMMANDS, ExecResult
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 LLDP, INTERFACES, BGP, OSPF, VERSION = DEFAULT_COMMANDS["ceos"]
 CHECK_COMMANDS = {"lldp": LLDP, "interface": INTERFACES, "bgp": BGP, "ospf": OSPF}
-EMPTY_OUTPUTS = {
-    LLDP: {"lldpNeighbors": []},
-    INTERFACES: {"interfaceStatuses": {}},
-    BGP: {"vrfs": {}},
-    OSPF: {"vrfs": {}},
-    VERSION: {},
-}
+EMPTY_OUTPUTS = {LLDP: {"lldpNeighbors": []}, INTERFACES: {"interfaceStatuses": {}}, BGP: {"vrfs": {}}}
+EMPTY_OUTPUTS.update({OSPF: {"vrfs": {}}, VERSION: {}})
 
 
 def recorded(node, command):
@@ -47,25 +37,15 @@ def outputs(**changes):
 
 def peer(node, nos_name, checkable=True, device=None):
     """Return the intent of a peer node."""
-    return {
-        "node": node,
-        "device": device or node,
-        "interface": f"Nautobot-{nos_name}",
-        "nos_name": nos_name,
-        "checkable": checkable,
-    }
+    return {"node": node, "device": device or node, "interface": "x", "nos_name": nos_name, "checkable": checkable}
+
+
+HOST = peer("host1", "eth1", checkable=False)
 
 
 def interface(nos_name, peer_intent, enabled=True, mgmt_only=False):
     """Return the intent of one linked interface."""
-    return {
-        "name": f"Nautobot-{nos_name}",
-        "container_name": f"eth{nos_name.removeprefix('Ethernet')}",
-        "nos_name": nos_name,
-        "enabled": enabled,
-        "mgmt_only": mgmt_only,
-        "peer": peer_intent,
-    }
+    return {"nos_name": nos_name, "enabled": enabled, "mgmt_only": mgmt_only, "peer": peer_intent}
 
 
 def intent(*interfaces):
@@ -78,10 +58,10 @@ def neighbor(port, device, neighbor_port):
     return {"port": port, "neighborDevice": device, "neighborPort": neighbor_port, "ttl": 120}
 
 
-def status(up, enabled=True):
-    """Return the ceos status of one interface."""
-    link = "connected" if up else "notconnect"
-    return {"linkStatus": link if enabled else "disabled", "lineProtocolStatus": "up" if up else "down"}
+def statuses(*ports, up=True):
+    """Return ceos interface status output with the ports, each up or down."""
+    state = {"linkStatus": "connected", "lineProtocolStatus": "up" if up else "down"}
+    return {"interfaceStatuses": {port: state for port in ports}}
 
 
 def bgp(peers):
@@ -139,20 +119,14 @@ class LldpRulesTestCase(SimpleTestCase):
     def test_lldp_fails_for_no_neighbor_or_another_neighbor(self):
         node_intent = intent(interface("Ethernet49", peer("spine1", "Ethernet1")))
         cases = {
-            "no neighbor": ([], "Expected spine1 Ethernet1. Found no neighbor."),
-            "another neighbor": (
-                [neighbor("Ethernet49", "spine2", "Ethernet1")],
-                "Expected spine1 Ethernet1. Found spine2 Ethernet1.",
-            ),
-            "another port": (
-                [neighbor("Ethernet49", "spine1", "Ethernet2")],
-                "Expected spine1 Ethernet1. Found spine1 Ethernet2.",
-            ),
+            "no neighbor": ([], "no neighbor"),
+            "another neighbor": ([neighbor("Ethernet49", "spine2", "Ethernet1")], "spine2 Ethernet1"),
+            "another port": ([neighbor("Ethernet49", "spine1", "Ethernet2")], "spine1 Ethernet2"),
         }
         for case, (neighbors, reason) in cases.items():
             with self.subTest(case=case):
                 rows = rows_of(node_intent, outputs(lldp={"lldpNeighbors": neighbors}))
-                self.assertEqual(rows[0], ("lldp", "Ethernet49", "fail", reason))
+                self.assertEqual(rows[0], ("lldp", "Ethernet49", "fail", f"Expected spine1 Ethernet1. Found {reason}."))
 
     def test_lldp_fails_for_a_neighbor_on_a_port_with_no_cable(self):
         found = outputs(
@@ -163,33 +137,17 @@ class LldpRulesTestCase(SimpleTestCase):
                 ]
             }
         )
-        self.assertEqual(
-            rows_of(intent(), found),
-            [
-                (
-                    "lldp",
-                    "Ethernet49",
-                    "fail",
-                    "Neighbor spine1 Ethernet1 is on Ethernet49. Nautobot has no cable on Ethernet49.",
-                )
-            ],
-        )
+        reason = "Neighbor spine1 Ethernet1 is on Ethernet49. Nautobot has no cable on Ethernet49."
+        self.assertEqual(rows_of(intent(), found), [("lldp", "Ethernet49", "fail", reason)])
         self.assertEqual(rows_of(intent(), found, ports=frozenset()), [])
 
     def test_lldp_gives_no_row_for_a_peer_that_is_not_checkable_a_stub_or_a_hidden_peer(self):
         node_intent = intent(
-            interface("Ethernet1", peer("host1", "eth1", checkable=False)),
+            interface("Ethernet1", HOST),
             interface("Ethernet49", {"stub": True, "device": "wan1", "interface": "Gi0/1"}),
             interface("Ethernet50", {"hidden": True}),
         )
-        rows = rows_of(
-            node_intent,
-            outputs(
-                interface={
-                    "interfaceStatuses": {port: status(True) for port in ("Ethernet1", "Ethernet49", "Ethernet50")}
-                }
-            ),
-        )
+        rows = rows_of(node_intent, outputs(interface=statuses("Ethernet1", "Ethernet49", "Ethernet50")))
         self.assertEqual({row[0] for row in rows}, {"interface"})
 
 
@@ -197,32 +155,28 @@ class InterfaceRulesTestCase(SimpleTestCase):
     """Test the interface rows of the rule table."""
 
     def test_interface_rows_compare_the_oper_state_with_enabled_in_nautobot(self):
-        cases = (
-            (True, True, "pass", ""),
-            (True, False, "fail", "Ethernet1 is down. Nautobot has it enabled."),
-            (False, False, "pass", ""),
-        )
-        for enabled, up, result, reason in cases:
-            with self.subTest(enabled=enabled, up=up):
-                node_intent = intent(interface("Ethernet1", peer("host1", "eth1", checkable=False), enabled=enabled))
-                rows = rows_of(
-                    node_intent, outputs(interface={"interfaceStatuses": {"Ethernet1": status(up, enabled)}})
+        down = "Ethernet1 is down. Nautobot has it enabled."
+        cases = {
+            "up and enabled": (True, statuses("Ethernet1"), "pass", ""),
+            "down and enabled": (True, statuses("Ethernet1", up=False), "fail", down),
+            "down and disabled": (False, statuses("Ethernet1", up=False), "pass", ""),
+            "not shown and enabled": (True, statuses(), "fail", down),
+            "not shown and disabled": (False, statuses(), "pass", ""),
+        }
+        for case, (enabled, found, result, reason) in cases.items():
+            with self.subTest(case=case):
+                node_intent = intent(interface("Ethernet1", HOST, enabled=enabled))
+                self.assertEqual(
+                    rows_of(node_intent, outputs(interface=found)), [("interface", "Ethernet1", result, reason)]
                 )
-                self.assertEqual(rows, [("interface", "Ethernet1", result, reason)])
 
     def test_interface_fails_when_up_and_disabled_in_nautobot(self):
-        node_intent = intent(interface("Ethernet50", peer("host1", "eth1", checkable=False), enabled=False))
-        rows = rows_of(node_intent, outputs(interface={"interfaceStatuses": {"Ethernet50": status(True)}}))
+        rows = rows_of(intent(interface("Ethernet50", HOST, enabled=False)), outputs(interface=statuses("Ethernet50")))
         self.assertEqual(rows, [("interface", "Ethernet50", "fail", "Ethernet50 is up. Nautobot has it disabled.")])
-
-    def test_interface_that_the_node_does_not_show_is_down(self):
-        node_intent = intent(interface("Ethernet1", peer("host1", "eth1", checkable=False)))
-        rows = rows_of(node_intent, outputs())
-        self.assertEqual(rows, [("interface", "Ethernet1", "fail", "Ethernet1 is down. Nautobot has it enabled.")])
 
     def test_interface_gives_no_row_for_a_mgmt_only_port_or_a_port_that_is_not_linked(self):
         node_intent = intent(interface("Ethernet1", {"hidden": True}, mgmt_only=True))
-        found = outputs(interface={"interfaceStatuses": {"Ethernet1": status(True), "Ethernet2": status(False)}})
+        found = outputs(interface=statuses("Ethernet1", "Ethernet2"))
         self.assertEqual(rows_of(node_intent, found), [])
 
 
@@ -241,15 +195,8 @@ class SessionRulesTestCase(SimpleTestCase):
         self.assertEqual(rows_of(intent(), found), [("bgp", "10.1.0.0", "skipped", "BGP peer 10.1.0.0 is admin down.")])
 
     def test_ospf_full_passes_and_other_states_fail(self):
-        found = outputs(
-            ospf=ospf(
-                [
-                    ospf_entry("10.0.0.1", "full", "DR"),
-                    ospf_entry("10.0.0.2", "init", "DROTHER"),
-                    ospf_entry("10.0.0.3", "2Ways", "BDR"),
-                ]
-            )
-        )
+        entries = [ospf_entry("10.0.0.1", "full", "DR"), ospf_entry("10.0.0.2", "init", "DROTHER")]
+        found = outputs(ospf=ospf([*entries, ospf_entry("10.0.0.3", "2Ways", "BDR")]))
         self.assertEqual(
             rows_of(intent(), found),
             [
@@ -272,50 +219,26 @@ class CommandErrorTestCase(SimpleTestCase):
 
     def test_command_error_gives_one_error_row(self):
         node_intent = intent(interface("Ethernet49", peer("spine1", "Ethernet1")))
+        unreadable = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=LLDP, node="leaf1")
         cases = {
             "error text": ("Host h: no answer in time.", "Host h: no answer in time.", None),
             "return code": (
-                ExecResult(1, "", "% Invalid input"),
-                COMMAND_ERROR_MESSAGE.format(command=LLDP, node="leaf1", code=1),
+                ExecResult(1, "", "% Invalid"),
+                check_rules.COMMAND_ERROR_MESSAGE.format(command=LLDP, node="leaf1", code=1),
                 1,
             ),
-            "not JSON": (
-                ExecResult(0, "Port Neighbor", ""),
-                UNREADABLE_OUTPUT_MESSAGE.format(command=LLDP, node="leaf1"),
-                0,
-            ),
-            "wrong shape": (
-                ExecResult(0, '{"lldpNeighbors": 5}', ""),
-                UNREADABLE_OUTPUT_MESSAGE.format(command=LLDP, node="leaf1"),
-                0,
-            ),
-            "missing key": (
-                ExecResult(0, '{"lldpNeighbors": [{"port": "Ethernet49"}]}', ""),
-                UNREADABLE_OUTPUT_MESSAGE.format(command=LLDP, node="leaf1"),
-                0,
-            ),
+            "not JSON": (ExecResult(0, "Port Neighbor", ""), unreadable, 0),
+            "wrong shape": (ExecResult(0, '{"lldpNeighbors": 5}', ""), unreadable, 0),
+            "missing key": (ExecResult(0, '{"lldpNeighbors": [{"port": "Ethernet49"}]}', ""), unreadable, 0),
         }
         for case, (output, reason, code) in cases.items():
             with self.subTest(case=case):
-                node_outputs = {**outputs(interface={"interfaceStatuses": {"Ethernet49": status(True)}}), LLDP: output}
-                rows = [
-                    row
-                    for row in node_rows("leaf1", "ceos", node_intent, node_outputs, {"eth49"})
-                    if row["check"] == "lldp"
-                ]
+                node_outputs = {**outputs(interface=statuses("Ethernet49")), LLDP: output}
+                rows = node_rows("leaf1", "ceos", node_intent, node_outputs, {"eth49"})
+                expected = {"node": "leaf1", "check": "lldp", "subject": "leaf1", "result": "error", "reason": reason}
                 self.assertEqual(
-                    rows,
-                    [
-                        {
-                            "node": "leaf1",
-                            "check": "lldp",
-                            "subject": "leaf1",
-                            "result": "error",
-                            "reason": reason,
-                            "command": LLDP,
-                            "return_code": code,
-                        }
-                    ],
+                    [row for row in rows if row["check"] == "lldp"],
+                    [{**expected, "command": LLDP, "return_code": code}],
                 )
 
 
@@ -323,28 +246,16 @@ class CleanDemoTestCase(SimpleTestCase):
     """Test the rows of the recorded output of the demo lab."""
 
     def test_clean_demo_output_gives_only_pass_and_no_lldp_row_for_linux_peers(self):
-        leaf_intent = {
-            "node": "dc1-leaf1",
-            "device": "dc1-leaf1",
-            "kind": "ceos",
-            "interfaces": [
-                interface("Ethernet1", peer("dc1-host1", "eth1", checkable=False)),
-                interface("Ethernet49", peer("dc1-spine1", "Ethernet1")),
-                interface("Ethernet50", peer("dc1-spine2", "Ethernet1")),
-            ],
-        }
+        cables = [("Ethernet1", HOST), ("Ethernet49", peer("dc1-spine1", "Ethernet1"))]
+        leaf_intent = intent(
+            *(interface(port, far) for port, far in [*cables, ("Ethernet50", peer("dc1-spine2", "Ethernet1"))])
+        )
         rows = node_rows("dc1-leaf1", "ceos", leaf_intent, recorded_outputs("dc1-leaf1"), {"eth1", "eth49", "eth50"})
 
         self.assertEqual({row["result"] for row in rows}, {"pass"})
         self.assertEqual(
             [(row["check"], row["subject"]) for row in rows if row["check"] in ("lldp", "interface")],
-            [
-                ("lldp", "Ethernet49"),
-                ("lldp", "Ethernet50"),
-                ("interface", "Ethernet1"),
-                ("interface", "Ethernet49"),
-                ("interface", "Ethernet50"),
-            ],
+            [("lldp", "Ethernet49"), ("lldp", "Ethernet50")] + [("interface", f"Ethernet{n}") for n in (1, 49, 50)],
         )
         self.assertTrue(all(row["command"] in DEFAULT_COMMANDS["ceos"] for row in rows))
         self.assertTrue(all(row["return_code"] == 0 for row in rows))
@@ -361,8 +272,7 @@ class LinkedPortsTestCase(SimpleTestCase):
             "  - endpoints: [bad]\n"
         )
         self.assertEqual(
-            linked_ports(topology_yaml),
-            {"leaf1": {"eth49", "eth1"}, "spine1": {"eth1"}, "host1": {"eth1"}},
+            linked_ports(topology_yaml), {"leaf1": {"eth49", "eth1"}, "spine1": {"eth1"}, "host1": {"eth1"}}
         )
         self.assertEqual(linked_ports("[not, a, topology"), {})
         self.assertEqual(linked_ports(""), {})
