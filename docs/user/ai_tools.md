@@ -119,7 +119,7 @@ The `extra_show_commands` setting adds exact commands to the list of a kind. [In
 Configure](../admin/install.md) gives the rules of the setting.
 
 The match is exact. Send the command as the list shows it, with the same case and one space between the words. The
-tool removes the spaces at the start and at the end only.
+tool removes the spaces, tabs, and line breaks at the start and at the end only.
 
 ## Job tools
 

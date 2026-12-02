@@ -225,26 +225,46 @@ def clab_free_mgmt_subnet(host: str, *, user) -> str:
     return json.dumps({"host": clab_host.name, "mgmt_subnet": subnet})
 
 
-@register_ai_tool(writable=False, takes_user=True)
-def clab_run_show_command(lab_id: str, node: str, command: str, *, user) -> str:
-    """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node."""
+def _show_command_node(lab_id, node, user):
+    """Return the lab and the node row that a show command can run on, or the refusal text.
+
+    Returns:
+        A tuple of the lab, the node row, and the refusal text. The refusal text is empty when the node is usable.
+    """
     lab = _viewable_lab(lab_id, user)
     if lab is None:
-        return NO_LAB_MESSAGE
+        return None, None, NO_LAB_MESSAGE
     if lab.status.name != LabStatusChoices.DEPLOYED:
-        return NOT_DEPLOYED_MESSAGE.format(lab=lab.name, status=lab.status.name)
+        return lab, None, NOT_DEPLOYED_MESSAGE.format(lab=lab.name, status=lab.status.name)
     lab_node = lab.lab_nodes.filter(node_name=node).first()
     if lab_node is None:
-        return NO_NODE_MESSAGE.format(lab=lab.name, node=node)
+        return lab, None, NO_NODE_MESSAGE.format(lab=lab.name, node=node)
     if lab_node.is_stub or lab_node.kind.lower() not in WRAPPERS:
-        return NO_COMMANDS_MESSAGE.format(node=lab_node.node_name, kind=lab_node.kind)
+        return lab, lab_node, NO_COMMANDS_MESSAGE.format(node=lab_node.node_name, kind=lab_node.kind)
+    return lab, lab_node, ""
+
+
+def _command_refusal(lab_node, command):
+    """Return the refusal text for a stripped command off the allow list of the node kind, or an empty text."""
     try:
         commands = allowed_commands(lab_node.kind)
     except ImproperlyConfigured as error:
         return str(error)
-    command = command.strip()
     if command not in commands:
         return REFUSED_COMMAND_MESSAGE.format(node=lab_node.node_name, commands=", ".join(commands))
+    return ""
+
+
+@register_ai_tool(writable=False, takes_user=True)
+def clab_run_show_command(lab_id: str, node: str, command: str, *, user) -> str:
+    """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node."""
+    lab, lab_node, refusal = _show_command_node(lab_id, node, user)
+    if refusal:
+        return refusal
+    command = command.strip()
+    refusal = _command_refusal(lab_node, command)
+    if refusal:
+        return refusal
     client = ClabApiClient(lab.host, read_timeout=AI_TOOL_READ_TIMEOUT)
     try:
         result = exec_result(
