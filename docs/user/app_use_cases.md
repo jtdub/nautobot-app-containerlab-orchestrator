@@ -1249,7 +1249,8 @@ the edit page of the job. If the soft time limit stops the job, each lab with no
 
 The Check Lab Against Intent job compares a Deployed lab with the data in Nautobot. It writes a report to the lab.
 The main tab of the lab page shows the last report in the "Last check" panel. A lab with no report shows "This lab
-has no check. Run Check Lab Against Intent."
+has no check. Run Check Lab Against Intent." [AI Tools](ai_tools.md#check-a-lab-against-intent) tells how to set up
+the job and gives the rule table. The check supports the kinds `ceos`, `nokia_srlinux`, and `srl`.
 
 #### The Last check panel
 
