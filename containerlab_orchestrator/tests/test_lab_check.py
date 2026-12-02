@@ -210,11 +210,12 @@ class LastCheckPanelTestCase(TestCase):
         self.store_check()
         card = self.get_last_check_card()
         for text in (
-            '<span class="badge bg-danger">fail</span>',
+            '<span class="badge text-bg-danger">fail</span>',
             "Dec. 1, 2026",
             "Lab checker",
             "3 passed, 1 failed, 2 skipped, 0 errors.",
-            "<th>Return code</th>",
+            '<table class="table table-hover nb-table-headings">',
+            '<th class="text-body-secondary">Return code</th>',
             "<td>leaf1</td>",
             "<td>Ethernet1 is down. Nautobot has it enabled.</td>",
             "<td>The peer port is shut.</td>",
@@ -224,6 +225,14 @@ class LastCheckPanelTestCase(TestCase):
             with self.subTest(text=text):
                 self.assertIn(text, card)
         self.assertNotIn(NO_CHECK_TEXT, card)
+
+    def test_last_check_badges_use_text_bg_classes_with_readable_text(self):
+        for result, badge in ((PASS, "text-bg-success"), (INCOMPLETE, "text-bg-secondary")):
+            with self.subTest(result=result):
+                self.store_check()
+                check = Lab.objects.get(pk=self.lab_a.pk).last_check
+                Lab.objects.filter(pk=self.lab_a.pk).update(last_check={**check, "result": result})
+                self.assertIn(f'<span class="badge {badge}">{result}</span>', self.get_last_check_card())
 
     def test_last_check_panel_escapes_html_and_links_the_job_result(self):
         script = "<script>alert(1)</script>"

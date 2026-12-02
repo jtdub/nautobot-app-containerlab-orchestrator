@@ -53,8 +53,12 @@ GRAPH_NO_LIBRARY_TEXT = "The graph cannot load. The Nodes table on the main tab 
 LARGE_GRAPH_TEXT = "The topology YAML has {size}. The graph shows a topology YAML of 10,000,000 characters or less."
 NO_CHECK_TEXT = "This lab has no check. Run Check Lab Against Intent."
 CHECK_COUNTS_TEXT = "{pass} passed, {fail} failed, {skipped} skipped, {error} errors."
-CHECK_BADGE_CLASSES = {PASS: "badge bg-success", FAIL: "badge bg-danger", INCOMPLETE: "badge bg-secondary"}
-"""The Bootstrap 5 badge class of each lab result."""
+CHECK_BADGE_CLASSES = {
+    PASS: "badge text-bg-success",
+    FAIL: "badge text-bg-danger",
+    INCOMPLETE: "badge text-bg-secondary",
+}
+"""The Bootstrap 5 badge class of each lab result. A `text-bg-*` class sets a text color that is easy to read."""
 CHECK_COLUMNS = {
     "node": "Node",
     "check": "Check",
@@ -125,10 +129,12 @@ class LastCheckPanel(Panel):
             reverse("extras:jobresult", kwargs={"pk": check.get("job_result_id")}),
             CHECK_COUNTS_TEXT.format(**{result: counts.get(result, 0) for result in ROW_RESULTS}),
         )
-        headings = format_html_join("", "<th>{}</th>", ((heading,) for heading in CHECK_COLUMNS.values()))
+        headings = format_html_join(
+            "", '<th class="text-body-secondary">{}</th>', ((heading,) for heading in CHECK_COLUMNS.values())
+        )
         rows = format_html_join("", "<tr>{}</tr>", ((_row_cells(row),) for row in check.get("checks", [])))
         return format_html(
-            '{}<table class="table table-hover"><thead><tr>{}</tr></thead><tbody>{}</tbody></table>',
+            '{}<table class="table table-hover nb-table-headings"><thead><tr>{}</tr></thead><tbody>{}</tbody></table>',
             summary,
             headings,
             rows,
