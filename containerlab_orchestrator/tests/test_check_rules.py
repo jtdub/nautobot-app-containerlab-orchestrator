@@ -117,6 +117,14 @@ class LldpRulesTestCase(TestCase):
         found = outputs(lldp={"lldpNeighbors": [neighbor("Ethernet49", "DC1-Spine1.lab.example", "ethernet1")]})
         self.assertEqual(rows_of(node_intent, found)[0], ("lldp", "Ethernet49", "pass", ""))
 
+    def test_lldp_name_match_ignores_the_domain_only_when_one_name_has_none(self):
+        cases = {"spine1.dc2": "fail", "spine1": "pass", "SPINE1.DC1": "pass"}
+        for peer_device, result in cases.items():
+            with self.subTest(peer_device=peer_device):
+                node_intent = intent(interface("Ethernet49", peer(peer_device, "Ethernet1")))
+                found = outputs(lldp={"lldpNeighbors": [neighbor("Ethernet49", "spine1.dc1", "Ethernet1")]})
+                self.assertEqual(rows_of(node_intent, found)[0][2], result)
+
     def test_lldp_fails_for_no_neighbor_or_another_neighbor(self):
         node_intent = intent(interface("Ethernet49", peer("spine1", "Ethernet1")))
         cases = {

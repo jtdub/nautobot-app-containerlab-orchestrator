@@ -108,11 +108,21 @@ def _short_name(name):
     return name.split(".", 1)[0].lower()
 
 
+def _same_host(found, expected):
+    """Return True if the names are equal, or if one name has no domain and the short names are equal."""
+    found, expected = found.lower(), expected.lower()
+    one_bare_name = "." not in found or "." not in expected
+    return found == expected or (one_bare_name and _short_name(found) == _short_name(expected))
+
+
 def _cable_lldp_row(row, interface, seen):
     """Return the LLDP row of a cable to a checkable peer, from the (name, port) neighbors on the local port."""
     peer, local = interface["peer"], interface["nos_name"]
-    names = {_short_name(peer["node"]), _short_name(peer["device"])}
-    if any(_short_name(name) in names and port.lower() == peer["nos_name"].lower() for name, port in seen):
+    expected = (peer["node"], peer["device"])
+    if any(
+        any(_same_host(name, other) for other in expected) and port.lower() == peer["nos_name"].lower()
+        for name, port in seen
+    ):
         return row(local, PASS, "")
     text = ", ".join(f"{name} {port}" for name, port in seen) or NO_NEIGHBOR_TEXT
     return row(local, FAIL, LLDP_EXPECTED_MESSAGE.format(peer=peer["device"], peer_port=peer["nos_name"], found=text))
