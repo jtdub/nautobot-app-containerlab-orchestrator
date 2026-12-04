@@ -199,6 +199,13 @@ def _peer_intents(pairs, nodes, running_names, container_names):
     return peers
 
 
+def _visible_nodes(lab, user):
+    """Return the lab nodes that are not stubs and have a device that the user can view, by device pk."""
+    device_nodes = list(lab.lab_nodes.filter(is_stub=False, device__isnull=False).select_related("device"))
+    visible_device_ids = _visible_device_pks({node.device_id for node in device_nodes}, user)
+    return {node.device_id: node for node in device_nodes if node.device_id in visible_device_ids}
+
+
 def lab_intent(lab, user, running_names):
     """Return the Nautobot intent of each checkable node of the lab, by node name.
 
@@ -213,9 +220,7 @@ def lab_intent(lab, user, running_names):
     Raises:
         ImproperlyConfigured: If a device has no mapping and the default_node_mapping setting is not valid.
     """
-    device_nodes = list(lab.lab_nodes.filter(is_stub=False, device__isnull=False).select_related("device"))
-    visible_device_ids = _visible_device_pks({node.device_id for node in device_nodes}, user)
-    nodes = {node.device_id: node for node in device_nodes if node.device_id in visible_device_ids}
+    nodes = _visible_nodes(lab, user)
     devices = sorted((node.device for node in nodes.values()), key=_node_order)
     mappings = {device.pk: resolve_mapping(device) for device in devices}
     pairs, container_names = linkable_cables(devices, mappings, user, [])
@@ -229,7 +234,7 @@ def lab_intent(lab, user, running_names):
     intent = {
         node.node_name: {"node": node.node_name, "device": node.device.name, "kind": node.kind, "interfaces": []}
         for node in sorted(nodes.values(), key=lambda node: node.node_name)
-        if not skip_reason(node, running_names, visible_device_ids)
+        if not skip_reason(node, running_names, nodes.keys())
     }
     for interface, peer in peers.items():
         node = nodes[interface.parent.pk]
