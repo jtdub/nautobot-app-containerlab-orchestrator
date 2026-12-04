@@ -230,14 +230,16 @@ class SessionRulesTestCase(TestCase):
                 found = outputs(ospf=ospf([ospf_entry("10.0.0.5", "2Ways", role)]))
                 self.assertEqual(
                     rows_of(intent(), found),
-                    [("ospf", "10.0.0.5", "fail", "OSPF neighbor 10.0.0.5 on Ethernet49 is 2Ways.")],
+                    [("ospf", "10.0.0.5", "fail", "OSPF neighbor 10.0.0.5 on Ethernet49 is 2Ways. Expected Full.")],
                 )
 
     def test_ospf_two_way_fails_for_no_role(self):
         neighbors = [("10.0.0.6", "Ethernet49", "two-way", None)]
         with patch.dict(PARSERS["ceos"], {"ospf": lambda data: neighbors}):
             rows = rows_of(intent(), outputs())
-        self.assertEqual(rows, [("ospf", "10.0.0.6", "fail", "OSPF neighbor 10.0.0.6 on Ethernet49 is two-way.")])
+        self.assertEqual(
+            rows, [("ospf", "10.0.0.6", "fail", "OSPF neighbor 10.0.0.6 on Ethernet49 is two-way. Expected Full.")]
+        )
 
     def test_node_with_no_bgp_and_no_ospf_session_gets_no_session_row(self):
         self.assertEqual(rows_of(intent(), outputs()), [])
