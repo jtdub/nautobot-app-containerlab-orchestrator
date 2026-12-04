@@ -19,8 +19,8 @@ from containerlab_orchestrator.inspection import Found, InspectRead
 from containerlab_orchestrator.lab_check import (
     CHECK_CHANGED_MESSAGE,
     CHECK_LAB_DELETED_MESSAGE,
-    HIDDEN_DEVICE_MESSAGE,
     FAIL,
+    HIDDEN_DEVICE_MESSAGE,
     INCOMPLETE,
     NO_COMMANDS_MESSAGE,
     NO_DEVICE_MESSAGE,
@@ -100,10 +100,13 @@ class LiveStateTestCase(TestCase):
             {"state": "running"},
             "not a container",
         ]
-        with mock.patch(
-            "containerlab_orchestrator.lab_check.read_containers",
-            return_value=InspectRead(containers, Found.LISTED, []),
-        ) as read, self.assertNumQueries(0):
+        with (
+            mock.patch(
+                "containerlab_orchestrator.lab_check.read_containers",
+                return_value=InspectRead(containers, Found.LISTED, []),
+            ) as read,
+            self.assertNumQueries(0),
+        ):
             states = live_states(client, lab)
 
         read.assert_called_once_with(client, lab)
@@ -259,7 +262,9 @@ class WriteCheckReportTestCase(TestCase):
     def test_checkable_nodes_skips_a_node_whose_device_the_user_cannot_view(self):
         devices = create_lab_devices()
         for name in ("leaf1", "leaf2"):
-            LabNode.objects.create(lab=self.lab, node_name=name, kind="ceos", image="ceos:4.37.0F", device=devices[name])
+            LabNode.objects.create(
+                lab=self.lab, node_name=name, kind="ceos", image="ceos:4.37.0F", device=devices[name]
+            )
         self.add_permissions("dcim.view_device", constraints={"name": "leaf1"})
 
         nodes, rows = checkable_nodes(self.lab, self.user, {"leaf1", "leaf2"})
@@ -405,7 +410,10 @@ class LabIntentTestCase(TopologyTestCase):
         self.assertEqual([node.node_name for node in nodes], list(intent))
         self.assertEqual(
             {row["node"]: row["reason"] for row in rows if row["node"] in ("nokia1", "host1")},
-            {"nokia1": HIDDEN_DEVICE_MESSAGE.format(node="nokia1"), "host1": HIDDEN_DEVICE_MESSAGE.format(node="host1")},
+            {
+                "nokia1": HIDDEN_DEVICE_MESSAGE.format(node="nokia1"),
+                "host1": HIDDEN_DEVICE_MESSAGE.format(node="host1"),
+            },
         )
 
     def test_lab_intent_leaves_out_mgmt_only_breakout_and_non_interface_cables(self):
