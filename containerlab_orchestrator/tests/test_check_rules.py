@@ -306,6 +306,21 @@ class CleanDemoTestCase(TestCase):
         self.assertTrue(all(row["return_code"] == 0 for row in rows))
 
 
+class CheckCommandsTestCase(TestCase):
+    """Test the default command of each ceos check."""
+
+    def test_ceos_check_commands_are_the_expected_commands(self):
+        self.assertEqual(
+            check_rules.CHECK_COMMANDS["ceos"],
+            {
+                "lldp": "show lldp neighbors | json",
+                "interface": "show interfaces status | json",
+                "bgp": "show ip bgp summary | json",
+                "ospf": "show ip ospf neighbor | json",
+            },
+        )
+
+
 class LinkedPortsTestCase(TestCase):
     """Test the container ports of each node in the stored topology."""
 
