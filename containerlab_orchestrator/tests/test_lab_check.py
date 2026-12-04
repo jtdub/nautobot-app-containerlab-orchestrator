@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from unittest import mock
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.test import SimpleTestCase, override_settings
+from django.test import override_settings
 from django.urls import reverse
 from nautobot.apps.testing import TestCase
 from nautobot.circuits.models import Circuit, CircuitTermination, CircuitType, Provider
@@ -84,8 +84,8 @@ class SkipReasonTestCase(TestCase):
                 self.assertEqual(skip_reason(node, {"leaf1", "wan1", "host1"}), expected)
 
 
-class LiveStateTestCase(SimpleTestCase):
-    """Test the read of the live containers and the node limit. SimpleTestCase refuses each database query."""
+class LiveStateTestCase(TestCase):
+    """Test the read of the live containers and the node limit."""
 
     def test_live_states_reads_the_containers_and_writes_nothing(self):
         client, lab = mock.Mock(), Lab(name="check-lab")
@@ -98,7 +98,7 @@ class LiveStateTestCase(SimpleTestCase):
         with mock.patch(
             "containerlab_orchestrator.lab_check.read_containers",
             return_value=InspectRead(containers, Found.LISTED, []),
-        ) as read:
+        ) as read, self.assertNumQueries(0):
             states = live_states(client, lab)
 
         read.assert_called_once_with(client, lab)
@@ -117,7 +117,7 @@ class LiveStateTestCase(SimpleTestCase):
                         check_node_limit(lab, 1)
 
 
-class NosNameTestCase(SimpleTestCase):
+class NosNameTestCase(TestCase):
     """Test the name of an interface on the node."""
 
     def test_nos_name_maps_ceos_and_srlinux_names_and_keeps_each_other_name(self):
