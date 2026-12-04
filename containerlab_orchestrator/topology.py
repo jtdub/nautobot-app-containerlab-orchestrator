@@ -579,10 +579,6 @@ def linkable_cables(devices, mappings, user, warnings):
     return pairs, _link_names(mappings, pairs, hidden_locals, warnings)
 
 
-_linkable_cables = linkable_cables
-"""The old name of linkable_cables."""
-
-
 def _interface_maps(mappings, container_names):
     """Return the container name of each physical interface name, for each device pk of the mappings.
 

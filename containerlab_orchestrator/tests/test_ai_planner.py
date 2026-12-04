@@ -56,6 +56,8 @@ FREE_SUBNET = "172.20.0.0/24"
 """The first /24 of the default pool that no lab on clab01 uses."""
 HOST_TABLE = ContainerlabHost._meta.db_table
 """The table that the Job locks before it saves the lab."""
+AI_AGENT_RUN_MODULE = "containerlab_orchestrator.ai_agent_run"
+"""The module of the shared agent run steps. It imports nautobot_ai_models, so the tests import it late."""
 
 
 SCRIPTED_USAGE = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
@@ -106,6 +108,7 @@ class AIPlannerTestCase(TransactionTestCase):
         """Import the planner, the LangChain tool decorator, and the nautobot-ai-models names."""
         super().setUpClass()
         cls.planner = importlib.import_module(AI_PLANNER_MODULE)
+        cls.agent_run = importlib.import_module(AI_AGENT_RUN_MODULE)
         cls.kinds = importlib.import_module(f"{AI_MODELS_APP}.choices").AIToolKindChoices
         _, tool = importlib.import_module(f"{AI_MODELS_APP}.services.agents").require_langchain()
         cls.tool = staticmethod(tool)
@@ -250,6 +253,15 @@ class AIPlannerTestCase(TransactionTestCase):
         self.submit_plan(accepted=accepted, device_filter={"bogus": ["x"]})
         self.assertIsNone(accepted.values)
 
+    def test_accepted_plan_value_keeps_the_same_dynamic_group_instance(self):
+        group = DynamicGroup.objects.create(
+            name="Lab leaves", content_type=ContentType.objects.get_for_model(Device), filter={"role": ["leaf"]}
+        )
+        accepted = self.planner.AcceptedPlan()
+        accepted.accept({"name": "lab-new", "dynamic_group": group})
+        self.assertIs(accepted.value["dynamic_group"], group)
+        self.assertIs(accepted.values["dynamic_group"], group)
+
     def test_submit_lab_plan_names_the_free_subnet_tool_of_the_job(self):
         tool = self.planner._submit_tool(  # pylint: disable=protected-access
             self.hosts[0], self.user, self.planner.AcceptedPlan(), self.tool
@@ -292,16 +304,10 @@ class AIPlannerTestCase(TransactionTestCase):
 
     def test_refused_bindings_names_each_binding_that_is_not_on_the_allow_list(self):
         agent = self.create_agent("Lab planner")
-        registered = {
-            "kind": self.kinds.REGISTERED,
-            "module": self.planner.ai_tools.__name__,
-            "writable": False,
-            "job": None,
-        }
         for name in self.planner.PLANNER_TOOLS:
-            self.bind_tool(agent, name, **registered)
+            bind_registered_tool(agent, name)
         self.assertEqual(self.planner._refused_bindings(agent), [])  # pylint: disable=protected-access
-        self.bind_tool(agent, "clab_list_host_images", **registered)
+        bind_registered_tool(agent, "clab_list_host_images")
         tools = apps.get_model(AI_MODELS_APP, "AITool").objects
         tools.filter(name="clab_list_labs").update(module="other_app.ai_tools")
         tools.filter(name="clab_get_lab_inspect").update(kind=self.kinds.JOB)
@@ -318,6 +324,13 @@ class AIPlannerTestCase(TransactionTestCase):
         self.assertFalse(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
         apps.get_model(AI_MODELS_APP, "AIAgentSubagent").objects.create(parent=supervisor, subagent=specialist)
         self.assertTrue(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
+
+
+def bind_registered_tool(agent, name):
+    """Bind the read-only AI Tool of the name that this app registers to the agent."""
+    kinds = importlib.import_module(f"{AI_MODELS_APP}.choices").AIToolKindChoices
+    module = importlib.import_module(AI_AGENT_RUN_MODULE).ai_tools.__name__
+    AIPlannerTestCase.bind_tool(agent, name, kind=kinds.REGISTERED, module=module, writable=False, job=None)
 
 
 def submit_call(**arguments):
@@ -359,6 +372,7 @@ class PlanLabFromRequestJobBase(TransactionTestCase):
             raise unittest.SkipTest("The Job is registered only when enable_ai_integration is True.")
         super().setUpClass()
         cls.planner = importlib.import_module(AI_PLANNER_MODULE)
+        cls.agent_run = importlib.import_module(AI_AGENT_RUN_MODULE)
 
     def setUp(self):
         """Create the hosts, the devices, the labs, an agent, and a user with all permissions of the Job."""
@@ -527,15 +541,15 @@ class PlanLabFromRequestJobTestCase(PlanLabFromRequestJobBase):
                 budgets.all().delete()
                 budget = budgets.create(name="Spent", period="day", token_limit=0, **scope)
                 job_result = self.run_job()
-                self.assert_refused(job_result, self.planner.BUDGET_MESSAGE.format(budgets=budget))
+                self.assert_refused(job_result, self.agent_run.BUDGET_MESSAGE.format(budgets=budget))
         budgets.all().delete()
         budgets.create(name="Visible", period="day", token_limit=0, agent=self.agent)
         budgets.create(name="Hidden", period="day", token_limit=0, model=fallback)
         user = job_user("some-budgets")
         grant_permission(user, budget_model, "view", constraints={"name": "Visible"})
         expected = [
-            self.planner.BUDGET_MESSAGE.format(budgets="Visible"),
-            self.planner.HIDDEN_BUDGETS_MESSAGE.format(count=1),
+            self.agent_run.BUDGET_MESSAGE.format(budgets="Visible"),
+            self.agent_run.HIDDEN_BUDGETS_MESSAGE.format(count=1),
         ]
         self.assert_refused(self.run_job(user=user), " ".join(expected))
 
@@ -548,7 +562,7 @@ class PlanLabFromRequestJobTestCase(PlanLabFromRequestJobBase):
 
         with mock.patch.object(self.planner, "require_langchain", side_effect=missing_langchain):
             job_result = self.run_job()
-        message = self.planner.MISSING_PACKAGE_MESSAGE.format(error="ImportError: No module named 'langchain'")
+        message = self.agent_run.MISSING_PACKAGE_MESSAGE.format(error="ImportError: No module named 'langchain'")
         self.assert_failed_with(job_result, message)
         failures = test_jobs.BuildLabTopologyJobTestCase.messages(job_result, LogLevelChoices.LOG_FAILURE)
         self.assertFalse(any("nautobot-ai-models[agents]" in line for line in failures))
@@ -559,7 +573,7 @@ class PlanLabFromRequestJobTestCase(PlanLabFromRequestJobBase):
             ({"side_effect": self.planner.AgentBuildError("The agent is disabled.")}, "The agent is disabled."),
             (
                 {"return_value": mock.Mock(**{"invoke.side_effect": ValueError("model down")})},
-                self.planner.RUN_FAILED_MESSAGE.format(error_type="ValueError", error="model down"),
+                self.agent_run.RUN_FAILED_MESSAGE.format(error_type="ValueError", error="model down"),
             ),
             (
                 {"return_value": mock.Mock(**{"invoke.side_effect": SoftTimeLimitExceeded()})},
@@ -577,7 +591,7 @@ class PlanLabFromRequestJobTestCase(PlanLabFromRequestJobBase):
         type(self.agent).objects.filter(pk=self.agent.pk).update(max_iterations=4)
         free_subnet = tool_call("free_mgmt_subnet_on_host", {})
         job_result = self.run_job([submit_call(), free_subnet, free_subnet, free_subnet, "Done."])
-        reason = self.planner.CALL_LIMIT_MESSAGE.format(max_iterations=4)
+        reason = self.agent_run.CALL_LIMIT_MESSAGE.format(max_iterations=4)
         self.assert_failed_with(
             job_result, self.planner.PLAN_NOT_FINISHED_MESSAGE.format(name="lab-new", reason=reason)
         )
@@ -754,14 +768,14 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
             job_result = self.run_job(chat_models=[primary, answering])
         self.assertJobResultStatus(job_result)
         self.assertEqual(list(self.records.values_list("model", flat=True)), [self.agent.model.pk] * 2)
-        shared = self.planner.SHARED_NAME_MESSAGE.format(name="planner-model", model=self.agent.model)
+        shared = self.agent_run.SHARED_NAME_MESSAGE.format(name="planner-model", model=self.agent.model)
         self.assertEqual(self.warnings(job_result), [shared])
 
     def test_unknown_model_id_logs_one_warning(self):
         job_result = self.run_job(chat_models=[scripted_chat_model([submit_call(), "Done."], model="other-model")])
         self.assertJobResultStatus(job_result)
         self.assertEqual(list(self.records.values_list("model__name", flat=True)), ["planner-model"] * 2)
-        unknown = self.planner.UNKNOWN_MODEL_MESSAGE.format(model_id="other-model", model=self.agent.model)
+        unknown = self.agent_run.UNKNOWN_MODEL_MESSAGE.format(model_id="other-model", model=self.agent.model)
         self.assertEqual(self.warnings(job_result), [unknown])
 
     def test_thread_status_is_failed_when_the_model_call_raises_or_times_out(self):
@@ -781,7 +795,7 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         type(self.agent).objects.filter(pk=self.agent.pk).update(max_iterations=4)
         free_subnet = tool_call("free_mgmt_subnet_on_host", {})
         job_result = self.run_job([submit_call(), free_subnet, free_subnet, free_subnet, "Done."])
-        reason = self.planner.CALL_LIMIT_MESSAGE.format(max_iterations=4)
+        reason = self.agent_run.CALL_LIMIT_MESSAGE.format(max_iterations=4)
         self.assert_failed_with(
             job_result, self.planner.PLAN_NOT_FINISHED_MESSAGE.format(name="lab-new", reason=reason)
         )
@@ -803,8 +817,8 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
             job_result = self.run_job(chat_models=[chat_model])
         self.assertJobResultStatus(job_result)
         self.assertTrue(Lab.objects.filter(name="lab-new").exists())
-        unknown = self.planner.UNKNOWN_MODEL_MESSAGE.format(model_id="other-model", model=self.agent.model)
-        save_error = self.planner.THREAD_SAVE_ERROR_MESSAGE.format(error_type="ValueError", error="database down")
+        unknown = self.agent_run.UNKNOWN_MODEL_MESSAGE.format(model_id="other-model", model=self.agent.model)
+        save_error = self.agent_run.THREAD_SAVE_ERROR_MESSAGE.format(error_type="ValueError", error="database down")
         self.assertEqual(self.warnings(job_result), [unknown, save_error])
 
     def test_a_usage_record_write_error_does_not_stop_the_run(self):
@@ -813,18 +827,18 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         self.assertJobResultStatus(job_result)
         self.assertTrue(Lab.objects.filter(name="lab-new").exists())
         self.assertEqual(self.threads.get().status, self.statuses.COMPLETED)
-        write_error = self.planner.WRITE_ERROR_MESSAGE.format(error_type="ValueError", error="database down")
+        write_error = self.agent_run.WRITE_ERROR_MESSAGE.format(error_type="ValueError", error="database down")
         self.assertEqual(self.warnings(job_result), [write_error])
 
     def test_no_usage_metadata_logs_one_warning(self):
         job_result = self.run_job(chat_models=[scripted_chat_model([submit_call(), "Done."], with_usage=False)])
         self.assertJobResultStatus(job_result)
         self.assertFalse(self.records.exists())
-        self.assertEqual(self.warnings(job_result), [self.planner.NO_USAGE_MESSAGE])
+        self.assertEqual(self.warnings(job_result), [self.agent_run.NO_USAGE_MESSAGE])
 
     def test_usage_with_a_missing_token_count_or_no_message_counts_as_no_usage(self):
         thread = apps.get_model(AI_MODELS_APP, "AIAgentThread").objects.create(agent=self.agent)
-        recorder = self.planner._usage_recorder(thread, self.agent)  # pylint: disable=protected-access
+        recorder = self.agent_run.usage_recorder(thread, self.agent)
         outputs = importlib.import_module("langchain_core.outputs")
         answer = importlib.import_module("langchain_core.messages").AIMessage("Done.")
         no_output_tokens = answer.model_copy(update={"usage_metadata": {"input_tokens": 10, "total_tokens": 10}})
@@ -833,7 +847,7 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         recorder.on_chat_model_start({}, [], run_id=run_id, metadata={"ls_model_name": "planner-model"})
         recorder.on_llm_end(outputs.LLMResult(generations=generations), run_id=run_id)
         self.assertFalse(self.records.exists())
-        self.assertEqual(recorder.warnings, {"usage": self.planner.NO_USAGE_MESSAGE})
+        self.assertEqual(recorder.warnings, {"usage": self.agent_run.NO_USAGE_MESSAGE})
 
     def test_spent_budget_counts_the_usage_of_an_earlier_run(self):
         budget_model = apps.get_model(AI_MODELS_APP, "AIUsageBudget")
@@ -841,12 +855,12 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
         budget = budget_model.objects.create(name="Thirty tokens", period="day", token_limit=30, agent=self.agent)
         self.assertJobResultStatus(self.run_job())
         Lab.objects.filter(name="lab-new").delete()
-        self.assert_refused(self.run_job(), self.planner.BUDGET_MESSAGE.format(budgets=budget))
+        self.assert_refused(self.run_job(), self.agent_run.BUDGET_MESSAGE.format(budgets=budget))
 
     def test_usage_recorder_closes_its_connection_off_the_job_thread(self):
         closed_on, worker_connection = self.worker_connection()
         thread = apps.get_model(AI_MODELS_APP, "AIAgentThread").objects.create(agent=self.agent)
-        recorder = self.planner._usage_recorder(thread, self.agent)  # pylint: disable=protected-access
+        recorder = self.agent_run.usage_recorder(thread, self.agent)
         outputs = importlib.import_module("langchain_core.outputs")
         answer = importlib.import_module("langchain_core.messages").AIMessage("Done.", usage_metadata=SCRIPTED_USAGE)
         run_id = uuid.uuid4()
@@ -856,7 +870,7 @@ class PlanLabFromRequestUsageTestCase(PlanLabFromRequestJobBase):
             args=(outputs.LLMResult(generations=[[outputs.ChatGeneration(message=answer)]]),),
             kwargs={"run_id": run_id},
         )
-        with mock.patch("containerlab_orchestrator.ai_agent_run.connection", worker_connection):
+        with mock.patch(f"{AI_AGENT_RUN_MODULE}.connection", worker_connection):
             worker.start()
             worker.join()
         self.assertEqual(closed_on, [worker.ident])

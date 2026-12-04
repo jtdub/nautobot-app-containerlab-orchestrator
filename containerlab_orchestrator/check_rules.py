@@ -30,7 +30,8 @@ OSPF_FULL = "full"
 OSPF_TWO_WAY = ("2way", "2ways", "twoway")
 """The spellings of the OSPF 2-Way state, in lowercase with no dash and no space."""
 
-DR_ROLES = ("dr", "bdr")
+DR_OTHER = "drother"
+"""The OSPF role of a neighbor that is not the DR and not the BDR, in lowercase."""
 
 
 def _texts(*values):
@@ -164,11 +165,21 @@ def _short_name(name):
     return name.split(".", 1)[0].lower()
 
 
+def _same_host(found, expected):
+    """Return True if the names are equal, or if one name has no domain and the short names are equal."""
+    found, expected = found.lower(), expected.lower()
+    one_bare_name = "." not in found or "." not in expected
+    return found == expected or (one_bare_name and _short_name(found) == _short_name(expected))
+
+
 def _cable_lldp_row(row, interface, seen):
     """Return the LLDP row of a cable to a checkable peer, from the (name, port) neighbors on the local port."""
     peer, local = interface["peer"], interface["nos_name"]
-    names = {_short_name(peer["node"]), _short_name(peer["device"])}
-    if any(_short_name(name) in names and port.lower() == peer["nos_name"].lower() for name, port in seen):
+    expected = (peer["node"], peer["device"])
+    if any(
+        any(_same_host(name, other) for other in expected) and port.lower() == peer["nos_name"].lower()
+        for name, port in seen
+    ):
         return row(local, PASS, "")
     text = ", ".join(f"{name} {port}" for name, port in seen) or NO_NEIGHBOR_TEXT
     return row(local, FAIL, LLDP_EXPECTED_MESSAGE.format(peer=peer["device"], peer_port=peer["nos_name"], found=text))
@@ -195,7 +206,10 @@ def _lldp_rows(row, neighbors, interfaces, linked_nos_names):
 
 
 def _interface_rows(row, states, interfaces):
-    """Return one row for each linked interface that is not management-only. A port that the node does not show is down."""
+    """Return one row for each linked interface that is not management-only.
+
+    A port that the node does not show is down.
+    """
     rows = []
     for interface in (interface for interface in interfaces if not interface["mgmt_only"]):
         port, enabled = interface["nos_name"], interface["enabled"]
@@ -215,10 +229,12 @@ def _bgp_row(row, peer, state, admin_down):
 
 
 def _ospf_row(row, neighbor_id, interface, state, role):
-    """Return the row of one OSPF neighbor: pass when Full, or 2-Way with a known role that is not DR or BDR."""
+    """Return the row of one OSPF neighbor: pass when Full, or 2-Way with a DROTHER role, else fail.
+
+    A role of None or of any other value needs Full.
+    """
     normal_state = state.lower().replace("-", "").replace(" ", "")
-    two_way_passes = normal_state in OSPF_TWO_WAY and role is not None and role.lower() not in DR_ROLES
-    if normal_state == OSPF_FULL or two_way_passes:
+    if normal_state == OSPF_FULL or (normal_state in OSPF_TWO_WAY and (role or "").lower() == DR_OTHER):
         return row(neighbor_id, PASS, "")
     return row(neighbor_id, FAIL, OSPF_STATE_MESSAGE.format(id=neighbor_id, interface=interface, state=state))
 

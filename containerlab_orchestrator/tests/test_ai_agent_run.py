@@ -7,15 +7,11 @@ from unittest import mock
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
-from django.test import SimpleTestCase
-from nautobot.apps.testing import TransactionTestCase
+from nautobot.apps.testing import TestCase, TransactionTestCase
 
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.tests import test_ai_planner
-from containerlab_orchestrator.tests.test_ai_planner import SCRIPTED_USAGE, scripted_chat_model
-
-AI_AGENT_RUN_MODULE = "containerlab_orchestrator.ai_agent_run"
-"""The module of the shared agent run steps. It imports nautobot_ai_models, so the tests import it late."""
+from containerlab_orchestrator.tests.test_ai_planner import AI_AGENT_RUN_MODULE, SCRIPTED_USAGE, scripted_chat_model
 
 NEEDS_AGENTS = unittest.skipUnless(
     apps.is_installed(AI_MODELS_APP) and importlib.util.find_spec("langchain") is not None,
@@ -25,7 +21,7 @@ NEEDS_AGENTS = unittest.skipUnless(
 
 
 @NEEDS_AGENTS
-class AcceptedTestCase(SimpleTestCase):
+class AcceptedTestCase(TestCase):
     """Keep the last accepted value between threads."""
 
     def test_accepted_keeps_a_deep_copy_of_a_list(self):
@@ -50,7 +46,6 @@ class AgentRunTestCase(TransactionTestCase):
         """Import the agent run module and the nautobot-ai-models names."""
         super().setUpClass()
         cls.agent_run = importlib.import_module(AI_AGENT_RUN_MODULE)
-        cls.kinds = importlib.import_module(f"{AI_MODELS_APP}.choices").AIToolKindChoices
         cls.statuses = importlib.import_module(f"{AI_MODELS_APP}.choices").AIAgentThreadStatusChoices
 
     def setUp(self):
@@ -66,14 +61,8 @@ class AgentRunTestCase(TransactionTestCase):
         return self.agent_run.invoke_agent(self.job, built, self.agent, "Check the lab.", soft_time_limit)
 
     def test_refused_bindings_uses_the_allow_list_that_the_caller_gives(self):
-        registered = {
-            "kind": self.kinds.REGISTERED,
-            "module": self.agent_run.ai_tools.__name__,
-            "writable": False,
-            "job": None,
-        }
         for name in ("clab_list_labs", "clab_get_lab_topology"):
-            test_ai_planner.AIPlannerTestCase.bind_tool(self.agent, name, **registered)
+            test_ai_planner.bind_registered_tool(self.agent, name)
         refused_bindings = self.agent_run.refused_bindings
         self.assertEqual(refused_bindings(self.agent, frozenset({"clab_list_labs", "clab_get_lab_topology"})), [])
         self.assertEqual(refused_bindings(self.agent, frozenset({"clab_list_labs"})), ["clab_get_lab_topology"])
@@ -112,6 +101,12 @@ class AgentRunTestCase(TransactionTestCase):
                 self.assertGreaterEqual(thread.finished_at, thread.started_at)
                 thread.delete()
         self.job.fail.assert_not_called()
+
+    def test_invoke_agent_saves_no_thread_when_the_usage_recorder_fails(self):
+        with mock.patch(f"{AI_AGENT_RUN_MODULE}.usage_recorder", side_effect=RuntimeError("no recorder")):
+            with self.assertRaises(RuntimeError):
+                self.invoke(mock.Mock())
+        self.assertFalse(self.threads.exists())
 
     def test_invoke_agent_time_limit_text_uses_the_given_seconds(self):
         run = self.invoke(mock.Mock(**{"invoke.side_effect": SoftTimeLimitExceeded()}), soft_time_limit=900)

@@ -529,8 +529,10 @@ class RunShowCommandToolTestCase(TestCase):
         LabNode.objects.create(lab=self.lab_a, node_name="host1", kind="linux", image="alpine:latest")
         self.alice = get_user_model().objects.get(username="alice")
         grant_permission(self.alice, Lab, "view", constraints={"owner__username": "alice"})
+        grant_permission(self.alice, LabNode, "view")
         self.admin = get_user_model().objects.create_user(username="exec-admin")
         grant_permission(self.admin, Lab, "view")
+        grant_permission(self.admin, LabNode, "view")
         self.client_class = self.enterContext(mock.patch.object(self.ai_tools, "ClabApiClient", autospec=True))
         self.host_client = self.client_class.return_value
 
@@ -616,6 +618,16 @@ class RunShowCommandToolTestCase(TestCase):
             with self.subTest(case=case):
                 self.call_refusal(*cases[case])
 
+    def test_run_show_command_hides_a_node_that_the_user_cannot_view(self):
+        lab_viewer = get_user_model().objects.create_user(username="lab-viewer")
+        grant_permission(lab_viewer, Lab, "view")
+        grant_permission(lab_viewer, LabNode, "view", constraints={"node_name": "spine1"})
+        self.assertEqual(
+            self.run_show("leaf1", "show version | json", user=lab_viewer),
+            self.ai_tools.NO_NODE_MESSAGE.format(lab="lab-a", node="leaf1"),
+        )
+        self.client_class.assert_not_called()
+
     def test_run_show_command_refuses_a_kind_with_no_wrapper(self):
         self.assertEqual(
             self.run_show("host1", "show version | json"),
@@ -654,6 +666,7 @@ class RunShowCommandToolTestCase(TestCase):
 
     def test_run_show_command_reports_an_unusable_result_a_timeout_and_a_host_error(self):
         host_error = "Host clab01: POST /api/v1/labs/lab-a/exec returned HTTP 404: node not found"
+        closed_error = "Host clab01: POST /api/v1/labs/lab-a/exec was sent, but the connection closed."
         cases = {
             "empty response": ({}, EXEC_RESULT_MESSAGE.format(node="leaf1")),
             "two containers": (
@@ -665,6 +678,10 @@ class RunShowCommandToolTestCase(TestCase):
                 "Host clab01 did not answer in 30 seconds.",
             ),
             "host error": (ClabApiError(host_error, status_code=404), host_error),
+            "closed connection": (
+                ClabApiError(closed_error, timed_out=True, connection_closed=True),
+                closed_error,
+            ),
         }
         for case, (answer, expected) in cases.items():
             with self.subTest(case=case):
