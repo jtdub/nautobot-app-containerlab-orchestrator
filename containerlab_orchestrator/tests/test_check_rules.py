@@ -18,7 +18,7 @@ EMPTY_OUTPUTS.update({OSPF: {"vrfs": {}}, VERSION: {}})
 
 
 def recorded(node, command, group="ceos"):
-    """Return the recorded stdout of the command of the command list on the node."""
+    """Return the fixture stdout of the command of the command list on the node."""
     words = command.removesuffix(" | json").removesuffix(" | as json").replace(" ", "_")
     return (FIXTURES / f"{group}_{node}_{words}.json").read_text(encoding="utf-8")
 
@@ -388,7 +388,7 @@ def srl_ospf(*neighbors):
 class SrlinuxTestCase(TestCase):
     """Test the SR Linux parsers and the rule table for SR Linux output."""
 
-    def test_srlinux_parsers_read_the_recorded_output(self):
+    def test_srlinux_parsers_read_the_fixture_output(self):
         parsers = PARSERS["srlinux"]
         for node, far in (("srl1", "srl2"), ("srl2", "srl1")):
             with self.subTest(node=node):
