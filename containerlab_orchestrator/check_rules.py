@@ -149,7 +149,10 @@ def _lldp_rows(row, neighbors, interfaces, linked_nos_names):
 
 
 def _interface_rows(row, states, interfaces):
-    """Return one row for each linked interface that is not management-only. A port that the node does not show is down."""
+    """Return one row for each linked interface that is not management-only.
+
+    A port that the node does not show is down.
+    """
     rows = []
     for interface in (interface for interface in interfaces if not interface["mgmt_only"]):
         port, enabled = interface["nos_name"], interface["enabled"]
