@@ -4,7 +4,6 @@ import uuid
 from datetime import datetime, timezone
 
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase
 from django.urls import reverse
 from nautobot.apps.testing import TestCase
 from nautobot.extras.models import Status
@@ -38,7 +37,7 @@ def check_row(result, node="leaf1", check="interface"):
     return {"node": node, "check": check, "subject": "Ethernet1", "result": result, "reason": ""}
 
 
-class SkipReasonTestCase(SimpleTestCase):
+class SkipReasonTestCase(TestCase):
     """Test the reason that a node is not checkable."""
 
     def test_skip_reason_follows_the_order_stub_no_device_kind_not_running(self):
@@ -68,7 +67,7 @@ class SkipReasonTestCase(SimpleTestCase):
                 self.assertEqual(skip_reason(node, {"leaf1", "wan1", "host1"}), expected)
 
 
-class LabResultTestCase(SimpleTestCase):
+class LabResultTestCase(TestCase):
     """Test the result of the whole lab and the stored report."""
 
     def test_lab_result_is_fail_incomplete_or_pass(self):
@@ -248,7 +247,12 @@ class LastCheckPanelTestCase(TestCase):
     def test_lab_page_shows_the_empty_text_for_a_bad_stored_report(self):
         for check in (
             {"checked_at": None, "checks": ["x"], "job_result_id": ""},
-            {"result": "pass", "checked_at": "2026-13-45T00:00:00+00:00", "job_result_id": str(uuid.uuid4()), "checks": []},
+            {
+                "result": "pass",
+                "checked_at": "2026-13-45T00:00:00+00:00",
+                "job_result_id": str(uuid.uuid4()),
+                "checks": [],
+            },
             {"result": "pass", "job_result_id": str(uuid.uuid4()), "checks": ["x"]},
             {"result": "pass", "job_result_id": "", "checks": []},
             ["not", "a", "dict"],
