@@ -90,21 +90,32 @@ def _srlinux_list(data, key):
     return items
 
 
+def _srlinux_report(data, key):
+    """Return the list of the top-level key of an SR Linux report.
+
+    Raises:
+        KeyError: If the report is not empty and does not have the key, so that the output gives an error row.
+    """
+    if data and key not in data:
+        raise KeyError(key)
+    return _srlinux_list(data, key)
+
+
 def _srlinux_lldp(data):
     """Return the LLDP neighbors of SR Linux output as (local_port, neighbor_name, neighbor_port) tuples.
 
     A neighbor that sends no system name gets its chassis ID as the name.
     """
     return [
-        _texts(item["Name"], item.get("Neighbor System Name", item["Neighbor"]), item["Neighbor Port"])
-        for item in _srlinux_list(data, "LLDP-Interface")
+        _texts(item["Name"], item.get("Neighbor System Name") or item["Neighbor"], item["Neighbor Port"])
+        for item in _srlinux_report(data, "LLDP-Interface")
     ]
 
 
 def _srlinux_interfaces(data):
     """Return the (admin_up, oper_up) state of each port of SR Linux output."""
     states = {}
-    for item in _srlinux_list(data, "IfBrief"):
+    for item in _srlinux_report(data, "IfBrief"):
         port, admin, oper = _texts(item["Port"], item["Admin State"], item["Oper State"])
         states[port] = (admin == "enable", oper == "up")
     return states
@@ -113,7 +124,7 @@ def _srlinux_interfaces(data):
 def _srlinux_bgp(data):
     """Return the BGP sessions of SR Linux output as (peer, state, admin_down) tuples. The flag "-" marks admin down."""
     sessions = []
-    for instance in _srlinux_list(data, "neighbor summary"):
+    for instance in _srlinux_report(data, "neighbor summary"):
         for item in _srlinux_list(instance, "state"):
             peer, state, flags = _texts(item["Peer"], item["State"], item["Flags"])
             sessions.append((peer, state, "-" in flags))
@@ -127,7 +138,7 @@ def _srlinux_ospf(data):
     """
     return [
         (*_texts(item["Rtr Id"], item["Interface-Name"], item["State"]), None)
-        for instance in _srlinux_list(data, "instances")
+        for instance in _srlinux_report(data, "instances")
         for item in _srlinux_list(instance, "neighbors_brief")
     ]
 

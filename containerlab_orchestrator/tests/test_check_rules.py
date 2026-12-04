@@ -346,6 +346,8 @@ SRL_PORTS = frozenset({"e1-49", "e1-50", "e1-1"})
 SPINE = peer("spine1", "ethernet-1/1", device="dc1-spine1")
 UNNAMED = {"Name": "ethernet-1/49", "Neighbor": "00:00:5E:00:53:01", "Neighbor Port": "ethernet-1/1"}
 """An SR Linux LLDP neighbor that sends no system name."""
+NAMED = {"Name": "ethernet-1/49", "Neighbor System Name": "dc1-spine1", "Neighbor Port": "ethernet-1/1"}
+"""An SR Linux LLDP neighbor that sends a system name and no chassis ID."""
 
 
 def srl_outputs(changes):
@@ -411,7 +413,10 @@ class SrlinuxTestCase(TestCase):
         disabled = intent(interface("ethernet-1/49", HOST, enabled=False))
         down = [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")]
         up = srl_ports("ethernet-1/49")
-        bad = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=SRL_LLDP, node="leaf1")
+        bad, bad_bgp, bad_ospf = (
+            check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=command, node="leaf1")
+            for command in (SRL_LLDP, SRL_BGP, SRL_OSPF)
+        )
         expected_spine = "Expected dc1-spine1 ethernet-1/1."
         cases = {
             "lldp pass": (
@@ -476,10 +481,20 @@ class SrlinuxTestCase(TestCase):
                 ],
             ),
             "null system name": (
-                intent(),
-                {"lldp": srl_lldp(("ethernet-1/49", None, "ethernet-1/1"))},
-                [("lldp", "error", bad)],
+                cabled,
+                {"lldp": srl_lldp(("ethernet-1/49", None, "ethernet-1/1")), "interface": up},
+                [
+                    ("lldp", "fail", f"{expected_spine} Found 00:00:5E:00:53:01 ethernet-1/1."),
+                    ("interface", "pass", ""),
+                ],
             ),
+            "system name and no chassis ID": (
+                cabled,
+                {"lldp": {"LLDP-Interface": [NAMED]}, "interface": up},
+                [("lldp", "pass", ""), ("interface", "pass", "")],
+            ),
+            "unknown bgp report key": (intent(), {"bgp": {"other": []}}, [("bgp", "error", bad_bgp)]),
+            "unknown ospf report key": (intent(), {"ospf": {"other": []}}, [("ospf", "error", bad_ospf)]),
             "missing key": (
                 intent(),
                 {"lldp": {"LLDP-Interface": [{"Name": "ethernet-1/49"}]}},
