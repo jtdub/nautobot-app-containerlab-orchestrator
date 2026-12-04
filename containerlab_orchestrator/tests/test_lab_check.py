@@ -382,6 +382,17 @@ class LabIntentTestCase(TopologyTestCase):
             {"stub": True, "device": "wan2", "interface": "Uplink-secret"},
         )
 
+    def test_lab_intent_leaves_out_a_hidden_peer_interface_with_a_host_variable_marker(self):
+        self.add_permissions("dcim.view_device", constraints={"name__in": ["arista1", "arista2", "wan1"]})
+        InterfaceMapping.objects.create(
+            node_mapping=self.arista_mapping, physical_name="Ethernet9", container_name="eth${X}"
+        )
+
+        intent = lab_intent(self.lab, self.user, self.RUNNING)
+
+        self.assertNotIn("Ethernet9", self.interfaces(intent, "arista2"))
+        self.assertEqual(self.interfaces(intent, "arista2")["GigabitEthernet0/1"]["peer"]["device"], "wan1")
+
     def test_lab_intent_has_each_node_that_checkable_nodes_gives_for_a_restricted_user(self):
         self.add_permissions("dcim.view_device", constraints={"name__in": ["arista1", "arista2", "wan1"]})
 

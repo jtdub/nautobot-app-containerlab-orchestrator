@@ -217,7 +217,11 @@ def lab_intent(lab, user, running_names):
     mappings = {device.pk: resolve_mapping(device) for device in devices}
     pairs, container_names = linkable_cables(devices, mappings, user, [])
     linked = {end for pair in pairs for end in (pair.local, pair.far)}
-    peers = {interface: {"hidden": True} for interface in container_names.keys() - linked}
+    peers = {
+        interface: {"hidden": True}
+        for interface in container_names.keys() - linked
+        if not _name_problem(interface, container_names)
+    }
     peers.update(_peer_intents(pairs, nodes, running_names, container_names))
     intent = {
         node.node_name: {"node": node.node_name, "device": node.device.name, "kind": node.kind, "interfaces": []}
