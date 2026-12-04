@@ -358,6 +358,11 @@ def srl_outputs(changes):
     return {command: ExecResult(0, json.dumps(value), "") for command, value in data.items()}
 
 
+def unreadable(command):
+    """Return the reason of the error row for SR Linux output of the command that the check cannot read."""
+    return check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=command, node="leaf1")
+
+
 def srl_lldp(*neighbors):
     """Return SR Linux LLDP neighbor output with the (port, system name, neighbor port) neighbors."""
     return {
@@ -413,10 +418,7 @@ class SrlinuxTestCase(TestCase):
         disabled = intent(interface("ethernet-1/49", HOST, enabled=False))
         down = [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")]
         up = srl_ports("ethernet-1/49")
-        bad, bad_bgp, bad_ospf = (
-            check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=command, node="leaf1")
-            for command in (SRL_LLDP, SRL_BGP, SRL_OSPF)
-        )
+        bad = unreadable(SRL_LLDP)
         expected_spine = "Expected dc1-spine1 ethernet-1/1."
         cases = {
             "lldp pass": (
@@ -493,8 +495,8 @@ class SrlinuxTestCase(TestCase):
                 {"lldp": {"LLDP-Interface": [NAMED]}, "interface": up},
                 [("lldp", "pass", ""), ("interface", "pass", "")],
             ),
-            "unknown bgp report key": (intent(), {"bgp": {"other": []}}, [("bgp", "error", bad_bgp)]),
-            "unknown ospf report key": (intent(), {"ospf": {"other": []}}, [("ospf", "error", bad_ospf)]),
+            "unknown bgp report key": (intent(), {"bgp": {"other": []}}, [("bgp", "error", unreadable(SRL_BGP))]),
+            "unknown ospf report key": (intent(), {"ospf": {"other": []}}, [("ospf", "error", unreadable(SRL_OSPF))]),
             "missing key": (
                 intent(),
                 {"lldp": {"LLDP-Interface": [{"Name": "ethernet-1/49"}]}},
