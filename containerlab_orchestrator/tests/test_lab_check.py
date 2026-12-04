@@ -125,9 +125,12 @@ class LiveStateTestCase(TestCase):
 class NosNameTestCase(TestCase):
     """Test the name of an interface on the node."""
 
-    def test_nos_name_maps_ceos_and_srlinux_names_and_keeps_each_other_name(self):
+    def test_nos_name_maps_ceos_breakout_and_srlinux_names_and_keeps_each_other_name(self):
         cases = (
             ("ceos", "eth3", "Ethernet3"),
+            ("ceos", "eth1_1", "Ethernet1/1"),
+            ("ceos", "eth12_4", "Ethernet12/4"),
+            ("ceos", "eth1_", "eth1_"),
             ("Ceos", "Ethernet1", "Ethernet1"),
             ("srl", "e1-2", "ethernet-1/2"),
             ("nokia_srlinux", "e1-1-1", "e1-1-1"),

@@ -69,8 +69,8 @@ TOO_MANY_NODES_MESSAGE = (
 NODE_LIMIT_SETTING_MESSAGE = "The max_check_nodes setting must be an integer of 1 or more."
 """The error for a max_check_nodes setting that is not valid."""
 
-CEOS_PORT = re.compile(r"eth(\d+)")
-"""A ceos container interface name, which the node calls EthernetN."""
+CEOS_PORT = re.compile(r"eth(\d+)(?:_(\d+))?")
+"""A ceos container interface name ethA or breakout port ethA_B, which the node calls EthernetA or EthernetA/B."""
 
 SRL_PORT = re.compile(r"e(\d+)-(\d+)")
 """An SR Linux container interface name eA-B, which the node calls ethernet-A/B."""
@@ -166,10 +166,13 @@ def check_node_limit(lab, count):
 
 
 def nos_name(kind, container_name):
-    """Return the name of the interface on the node: EthernetN for ceos ethN, ethernet-A/B for SR Linux eA-B."""
+    """Return the name of the interface on the node.
+
+    A ceos ethA is EthernetA, a ceos breakout port ethA_B is EthernetA/B, and an SR Linux eA-B is ethernet-A/B.
+    """
     kind = kind.lower()
     if kind == "ceos" and (match := CEOS_PORT.fullmatch(container_name)):
-        return f"Ethernet{match[1]}"
+        return f"Ethernet{match[1]}/{match[2]}" if match[2] else f"Ethernet{match[1]}"
     if kind in SRL_KINDS and (match := SRL_PORT.fullmatch(container_name)):
         return f"ethernet-{match[1]}/{match[2]}"
     return container_name
