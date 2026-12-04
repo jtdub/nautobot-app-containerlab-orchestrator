@@ -150,6 +150,9 @@ class AllowedCommandsTestCase(SimpleTestCase):
             "show snmp community",
             "show snmp comm",
             "show RUN | json",
+            "show hist",
+            "show aa",
+            "show fl",
         ):
             with self.subTest(command=command):
                 with with_extra_commands({"srl": [command]}):
