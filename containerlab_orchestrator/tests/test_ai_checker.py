@@ -14,10 +14,10 @@ from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
 from nautobot.apps.choices import JobResultStatusChoices, LogLevelChoices
+from nautobot.apps.jobs import get_job
 from nautobot.apps.testing import TransactionTestCase, create_job_result_and_run_job
 from nautobot.dcim.models import Device, Interface
 from nautobot.extras.models import GitRepository, Status
-from nautobot.extras.registry import registry
 from nautobot.ipam.models import Namespace
 
 from containerlab_orchestrator import lab_check
@@ -78,7 +78,7 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
     @classmethod
     def setUpClass(cls):
         """Skip when the app did not register the Job, then import the checker."""
-        if f"{AI_CHECKER_MODULE}.CheckLabAgainstIntent" not in registry["jobs"]:
+        if get_job(f"{AI_CHECKER_MODULE}.CheckLabAgainstIntent") is None:
             raise unittest.SkipTest("The Job is registered only when enable_ai_integration is True.")
         super().setUpClass()
         cls.checker = importlib.import_module(AI_CHECKER_MODULE)
