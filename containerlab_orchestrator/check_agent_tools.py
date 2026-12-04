@@ -75,8 +75,8 @@ def _closes_connection(function):
     return run
 
 
-def lab_exec_tool(lab, log, tool):
-    """Return the run_show_command tool of one run, bound to the lab of the Job."""
+def lab_exec_tool(lab, user, log, tool):
+    """Return the run_show_command tool of one run, bound to the lab and the user of the Job."""
 
     @tool
     @_closes_connection
@@ -86,7 +86,7 @@ def lab_exec_tool(lab, log, tool):
         if current is None:
             return CHECK_LAB_DELETED_MESSAGE.format(lab=lab.name)
         command = command.strip()
-        lab_node, refusal = show_command_refusal(current, node, command)
+        lab_node, refusal = show_command_refusal(current, user, node, command)
         if refusal:
             return refusal
         client = ClabApiClient(current.host, read_timeout=AI_TOOL_READ_TIMEOUT)

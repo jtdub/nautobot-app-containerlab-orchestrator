@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.db import connection
 from nautobot.apps.testing import TestCase
 from nautobot.extras.models import Status
@@ -35,6 +36,7 @@ from containerlab_orchestrator.tests.fixtures import (
     create_lab_devices,
     create_lab_nodes,
     create_labs,
+    grant_permission,
 )
 from containerlab_orchestrator.tests.test_ai_tools import exec_response
 
@@ -71,8 +73,10 @@ class CheckAgentToolsTestCase(TestCase):
         LabNode.objects.create(lab=self.lab_a, node_name="host1", kind="linux", image="alpine:latest")
         self.client_class = self.enterContext(mock.patch.object(check_agent_tools, "ClabApiClient", autospec=True))
         self.host_client = self.client_class.return_value
+        self.job_user = get_user_model().objects.create_user(username="check-user")
+        grant_permission(self.job_user, LabNode, "view")
         self.log = ExecLog()
-        self.run_show = lab_exec_tool(self.lab_a, self.log, self.tool)
+        self.run_show = lab_exec_tool(self.lab_a, self.job_user, self.log, self.tool)
 
     def show(self, node, command):
         """Call run_show_command of lab-a and return its answer."""
@@ -119,6 +123,26 @@ class CheckAgentToolsTestCase(TestCase):
         self.assertEqual(
             self.log.entries, [("leaf1", "show version | json", 0), ("spine1", "show lldp neighbors | json", None)]
         )
+
+    def test_lab_exec_tool_hides_a_node_that_the_job_user_cannot_view(self):
+        node_viewer = get_user_model().objects.create_user(username="node-viewer")
+        grant_permission(node_viewer, LabNode, "view", constraints={"node_name": "spine1"})
+        run_show = lab_exec_tool(self.lab_a, node_viewer, self.log, self.tool)
+        self.assertEqual(
+            run_show.invoke({"node": "leaf1", "command": "show version | json"}), "Lab lab-a has no node leaf1."
+        )
+        self.client_class.assert_not_called()
+        self.assertEqual(self.log.entries, [])
+
+    def test_lab_exec_tool_gives_the_host_text_for_a_closed_connection_and_a_timeout(self):
+        closed_error = "Host clab01: POST /api/v1/labs/lab-a/exec was sent, but the connection closed."
+        self.host_client.exec.side_effect = [
+            ClabApiError(closed_error, timed_out=True, connection_closed=True),
+            ClabApiError("read timed out", timed_out=True),
+        ]
+        self.assertEqual(self.show("leaf1", "show version | json"), closed_error)
+        self.assertEqual(self.show("leaf1", "show version | json"), "Host clab01 did not answer in 30 seconds.")
+        self.assertEqual(self.log.entries, [("leaf1", "show version | json", None)] * 2)
 
     def submit(self, accepted, explanations):
         """Call submit_explanations for ROWS and return its answer."""

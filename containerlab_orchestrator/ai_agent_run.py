@@ -258,8 +258,8 @@ def invoke_agent(job, built, agent, first_message, soft_time_limit):
     The Job logs the warnings of the run.
     """
     thread = AIAgentThread(agent=agent)
-    thread.validated_save()
     recorder = usage_recorder(thread, agent)
+    thread.validated_save()
     thread.status = AIAgentThreadStatusChoices.FAILED
     try:
         config = {**run_config(agent), "callbacks": [recorder]}
