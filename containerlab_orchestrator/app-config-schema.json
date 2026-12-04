@@ -26,6 +26,21 @@
             "type": "boolean",
             "default": false
         },
+        "extra_show_commands": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "array",
+                "items": {
+                    "type": "string"
+                }
+            },
+            "default": {}
+        },
+        "max_check_nodes": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 20
+        },
         "max_lab_devices": {
             "type": "integer",
             "minimum": 1,

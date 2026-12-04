@@ -1,0 +1,22 @@
+{
+  "IfBrief": [
+    {
+      "Port": "ethernet-1/1",
+      "Admin State": "enable",
+      "Oper State": "up",
+      "Speed": "25G"
+    },
+    {
+      "Port": "ethernet-1/2",
+      "Admin State": "disable",
+      "Oper State": "down",
+      "Speed": "25G"
+    },
+    {
+      "Port": "mgmt0",
+      "Admin State": "enable",
+      "Oper State": "up",
+      "Speed": "1G"
+    }
+  ]
+}

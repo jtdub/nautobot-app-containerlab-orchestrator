@@ -352,7 +352,7 @@ def lock_lab(lab, deleted_message=LAB_DELETED_MESSAGE):
 
 
 def write_failed(lab, failed, deleted_message=LAB_DELETED_MESSAGE):
-    """Set the Failed status and an empty stored inspect result, and return False if the status changed.
+    """Set the Failed status, clear the stored inspect result and check report, and return False if the status changed.
 
     Args:
         lab: The lab that the job read at its start.
@@ -365,15 +365,16 @@ def write_failed(lab, failed, deleted_message=LAB_DELETED_MESSAGE):
             return False
         locked.status = failed
         locked.last_inspect = {}
-        locked.save(update_fields=["status", "last_inspect", "last_updated"])
+        locked.last_check = {}
+        locked.save(update_fields=["status", "last_inspect", "last_check", "last_updated"])
     return True
 
 
 def write_deployed(lab, deployed, containers, warnings):
     """Write the node rows, the stored inspect result, and the Deployed status in one transaction.
 
-    Containers of None give the stored inspect result `{}`. A new build during the deploy adds a warning, and the rows
-    then get no planned address.
+    The write clears the stored check report. Containers of None give the stored inspect result `{}`. A new build
+    during the deploy adds a warning, and the rows then get no planned address.
 
     Returns:
         The saved lab, and the count of rows that got a container.
@@ -390,7 +391,8 @@ def write_deployed(lab, deployed, containers, warnings):
             warnings.append(NEW_BUILD_WARNING.format(lab=lab))
         written = write_node_state(locked, None if new_build else lab.topology_yaml, containers, warnings)
         locked.status = deployed
-        locked.save(update_fields=["status", "last_inspect", "last_updated"])
+        locked.last_check = {}
+        locked.save(update_fields=["status", "last_inspect", "last_check", "last_updated"])
     return locked, len(written.matched)
 
 

@@ -17,11 +17,16 @@ from nautobot.apps.testing import TestCase
 from nautobot.dcim.models import Device, Location, Platform
 from nautobot.extras.models import DynamicGroup, Status
 
+from containerlab_orchestrator.choices import LabStatusChoices
+from containerlab_orchestrator.clab_client import ClabApiError
 from containerlab_orchestrator.constants import APP_NAME
-from containerlab_orchestrator.models import ContainerlabHost, Lab, NodeMapping
+from containerlab_orchestrator.lab_check import NO_COMMANDS_MESSAGE, NO_NODE_MESSAGE, REFUSED_COMMAND_MESSAGE
+from containerlab_orchestrator.models import ContainerlabHost, Lab, LabNode, NodeMapping
+from containerlab_orchestrator.show_commands import EXEC_RESULT_MESSAGE, SETTING_KIND_MESSAGE, allowed_commands
 from containerlab_orchestrator.tests.fixtures import (
     create_containerlab_hosts,
     create_lab_devices,
+    create_lab_nodes,
     create_labs,
     grant_permission,
     patch_secret_variables,
@@ -42,6 +47,7 @@ READ_ONLY_TOOLS = (
     "clab_find_devices",
     "clab_list_device_groups",
     "clab_free_mgmt_subnet",
+    "clab_run_show_command",
 )
 """The names of the read-only tools that this module registers."""
 
@@ -496,3 +502,227 @@ class LabPlanToolsTestCase(TestCase):
         with override_settings(PLUGINS_CONFIG={APP_NAME: settings}):
             output = self.ai_tools.clab_free_mgmt_subnet("clab01", user=self.alice)
         self.assertEqual(output, self.subnets.POOL_SETTING_MESSAGE)
+
+
+def exec_response(container, return_code=0, stdout="", stderr=""):
+    """Return an exec response of clab-api-server with one result for the container."""
+    return {container: [{"cmd": ["Cli"], "return-code": return_code, "stdout": stdout, "stderr": stderr}]}
+
+
+@unittest.skipUnless(apps.is_installed(AI_MODELS_APP), "The tools need nautobot-ai-models.")
+class RunShowCommandToolTestCase(TestCase):
+    """Call clab_run_show_command with a patched ClabApiClient."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Import the tools, which exist only with the nautobot-ai-models extra."""
+        super().setUpClass()
+        cls.ai_tools = importlib.import_module("containerlab_orchestrator.ai_tools")
+
+    def setUp(self):
+        """Make lab-a of alice Deployed with its nodes and a Linux host, and patch the client class of the tools."""
+        super().setUp()
+        devices = create_lab_devices()
+        self.lab_a, self.lab_b, self.lab_srl = create_labs(create_containerlab_hosts(), devices)
+        create_lab_nodes([self.lab_a, self.lab_b, self.lab_srl], devices)
+        deployed = Status.objects.get_for_model(Lab).get(name=LabStatusChoices.DEPLOYED)
+        Lab.objects.filter(pk=self.lab_a.pk).update(status=deployed)
+        LabNode.objects.create(lab=self.lab_a, node_name="host1", kind="linux", image="alpine:latest")
+        self.alice = get_user_model().objects.get(username="alice")
+        grant_permission(self.alice, Lab, "view", constraints={"owner__username": "alice"})
+        grant_permission(self.alice, LabNode, "view")
+        self.admin = get_user_model().objects.create_user(username="exec-admin")
+        grant_permission(self.admin, Lab, "view")
+        grant_permission(self.admin, LabNode, "view")
+        self.client_class = self.enterContext(mock.patch.object(self.ai_tools, "ClabApiClient", autospec=True))
+        self.host_client = self.client_class.return_value
+
+    def run_show(self, node, command, lab=None, user=None):
+        """Call the tool on lab-a as alice, or on the given lab as the given user."""
+        lab_id = str((lab or self.lab_a).pk)
+        return self.ai_tools.clab_run_show_command(lab_id, node, command, user=user or self.alice)
+
+    def refusals(self):
+        """Return each refused call as its case and (lab ID, user, node, command, expected text)."""
+        lab_a, lab_b, alice, admin = str(self.lab_a.pk), str(self.lab_b.pk), self.alice, self.admin
+        version = "show version | json"
+        return {
+            "config command": (
+                lab_a,
+                alice,
+                "leaf1",
+                "configure terminal",
+                REFUSED_COMMAND_MESSAGE.format(node="leaf1", commands=", ".join(allowed_commands("ceos"))),
+            ),
+            "hidden lab": (lab_b, alice, "leaf2", version, self.ai_tools.NO_LAB_MESSAGE),
+            "not a uuid": ("not-a-uuid", alice, "leaf1", version, self.ai_tools.NO_LAB_MESSAGE),
+            "not deployed": (
+                lab_b,
+                admin,
+                "leaf2",
+                version,
+                "Lab lab-b is Built. Show commands run only on a Deployed lab.",
+            ),
+            "missing node": (lab_a, alice, "leaf9", version, "Lab lab-a has no node leaf9."),
+            "stub node": (
+                lab_a,
+                alice,
+                "stub-wan1",
+                version,
+                "Node stub-wan1 has kind linux, which has no allowed show commands.",
+            ),
+            "kind with no wrapper": (
+                lab_a,
+                alice,
+                "host1",
+                version,
+                "Node host1 has kind linux, which has no allowed show commands.",
+            ),
+        }
+
+    def call_refusal(self, lab_id, user, node, command, expected):
+        """Call the tool for one refusal case and check its answer."""
+        self.assertEqual(self.ai_tools.clab_run_show_command(lab_id, node, command, user=user), expected)
+
+    def test_run_show_command_refuses_a_config_command_and_lists_the_allowed_commands(self):
+        expected = REFUSED_COMMAND_MESSAGE.format(node="leaf1", commands=", ".join(allowed_commands("ceos")))
+        self.assertEqual(
+            expected,
+            "The command is not allowed on node leaf1. Allowed commands: show lldp neighbors | json, "
+            "show interfaces status | json, show ip bgp summary | json, show ip ospf neighbor | json, "
+            "show version | json.",
+        )
+        for command in (
+            "configure terminal",
+            "show running-config",
+            "show lldp neighbors",
+            "SHOW VERSION | JSON",
+            "show  version | json",
+            "show version | as json",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_show("leaf1", command), expected)
+
+    def test_run_show_command_hides_a_lab_that_the_user_cannot_view(self):
+        for lab_id in (str(self.lab_b.pk), str(self.lab_srl.pk), "not-a-uuid", ""):
+            with self.subTest(lab_id=lab_id):
+                output = self.ai_tools.clab_run_show_command(lab_id, "leaf1", "show version | json", user=self.alice)
+                self.assertEqual(output, "No lab with that ID that you can view.")
+
+    def test_run_show_command_refuses_a_lab_that_is_not_deployed_a_missing_node_and_a_stub_node(self):
+        cases = self.refusals()
+        for case in ("not deployed", "missing node", "stub node"):
+            with self.subTest(case=case):
+                self.call_refusal(*cases[case])
+
+    def test_run_show_command_hides_a_node_that_the_user_cannot_view(self):
+        lab_viewer = get_user_model().objects.create_user(username="lab-viewer")
+        grant_permission(lab_viewer, Lab, "view")
+        grant_permission(lab_viewer, LabNode, "view", constraints={"node_name": "spine1"})
+        self.assertEqual(
+            self.run_show("leaf1", "show version | json", user=lab_viewer),
+            NO_NODE_MESSAGE.format(lab="lab-a", node="leaf1"),
+        )
+        self.client_class.assert_not_called()
+
+    def test_run_show_command_refuses_a_kind_with_no_wrapper(self):
+        self.assertEqual(
+            self.run_show("host1", "show version | json"),
+            NO_COMMANDS_MESSAGE.format(node="host1", kind="linux"),
+        )
+
+    def test_run_show_command_returns_the_output_of_the_node(self):
+        self.host_client.exec.return_value = exec_response("clab-lab-a-leaf1", stdout='{"version": "4.37.0F"}')
+        output = json.loads(self.run_show("leaf1", "  show version | json "))
+        self.assertEqual(
+            output,
+            {
+                "lab": "lab-a",
+                "node": "leaf1",
+                "command": "show version | json",
+                "return_code": 0,
+                "stdout": '{"version": "4.37.0F"}',
+                "stderr": "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+            },
+        )
+        self.client_class.assert_called_once_with(self.lab_a.host, read_timeout=self.ai_tools.AI_TOOL_READ_TIMEOUT)
+        self.host_client.exec.assert_called_once_with("lab-a", "leaf1", "Cli -p 15 -c 'show version | json'")
+        self.host_client.close.assert_called_once()
+
+    def test_run_show_command_uses_the_cli_of_the_node_kind(self):
+        self.host_client.exec.return_value = exec_response("clab-lab-a-leaf1", return_code=1, stderr="error")
+        output = json.loads(self.run_show("leaf1", "show version | as json", self.lab_srl, self.admin))
+        self.assertEqual((output["return_code"], output["stderr"]), (1, "error"))
+        self.host_client.exec.assert_called_once_with("lab-a", "leaf1", "sr_cli 'show version | as json'")
+        LabNode.objects.filter(lab=self.lab_a, node_name="leaf1").update(kind="Ceos")
+        self.host_client.exec.reset_mock()
+        json.loads(self.run_show("leaf1", "show version | json"))
+        self.host_client.exec.assert_called_once_with("lab-a", "leaf1", "Cli -p 15 -c 'show version | json'")
+
+    def test_run_show_command_reports_an_unusable_result_a_timeout_and_a_host_error(self):
+        host_error = "Host clab01: POST /api/v1/labs/lab-a/exec returned HTTP 404: node not found"
+        closed_error = "Host clab01: POST /api/v1/labs/lab-a/exec was sent, but the connection closed."
+        cases = {
+            "empty response": ({}, EXEC_RESULT_MESSAGE.format(node="leaf1")),
+            "two containers": (
+                {**exec_response("clab-lab-a-leaf1"), **exec_response("clab-lab-a-spine1")},
+                EXEC_RESULT_MESSAGE.format(node="leaf1"),
+            ),
+            "timeout": (
+                ClabApiError("read timed out", timed_out=True),
+                "Host clab01 did not answer in 30 seconds.",
+            ),
+            "host error": (ClabApiError(host_error, status_code=404), host_error),
+            "closed connection": (
+                ClabApiError(closed_error, timed_out=True, connection_closed=True),
+                closed_error,
+            ),
+        }
+        for case, (answer, expected) in cases.items():
+            with self.subTest(case=case):
+                self.host_client.reset_mock()
+                if isinstance(answer, Exception):
+                    self.host_client.exec.side_effect = answer
+                else:
+                    self.host_client.exec.side_effect = None
+                    self.host_client.exec.return_value = answer
+                self.assertEqual(self.run_show("leaf1", "show version | json"), expected)
+                self.host_client.close.assert_called_once()
+
+    def test_run_show_command_cuts_stdout_and_stderr_with_separate_flags(self):
+        limit = self.ai_tools.TEXT_LIMIT
+        self.assertEqual(limit, 20000)
+        cases = {
+            "long stdout": ("o" * (limit + 1), "e", (True, False)),
+            "long stderr": ("o", "e" * (limit + 5), (False, True)),
+            "both at the limit": ("o" * limit, "e" * limit, (False, False)),
+        }
+        for case, (stdout, stderr, flags) in cases.items():
+            with self.subTest(case=case):
+                self.host_client.exec.return_value = exec_response("clab-lab-a-leaf1", stdout=stdout, stderr=stderr)
+                output = json.loads(self.run_show("leaf1", "show version | json"))
+                self.assertEqual((output["stdout"], output["stderr"]), (stdout[:limit], stderr[:limit]))
+                self.assertEqual((output["stdout_truncated"], output["stderr_truncated"]), flags)
+
+    def test_run_show_command_returns_the_setting_error_as_text(self):
+        settings = {**DEFAULT_SETTINGS, "extra_show_commands": {"linux": ["show version"]}}
+        with override_settings(PLUGINS_CONFIG={APP_NAME: settings}):
+            output = self.run_show("leaf1", "show version | json")
+        self.assertEqual(output, SETTING_KIND_MESSAGE.format(kind="linux"))
+        self.client_class.assert_not_called()
+
+    def test_run_show_command_accepts_a_command_of_the_setting(self):
+        settings = {**DEFAULT_SETTINGS, "extra_show_commands": {"ceos": ["show ip route vrf all"]}}
+        self.host_client.exec.return_value = exec_response("clab-lab-a-leaf1")
+        with override_settings(PLUGINS_CONFIG={APP_NAME: settings}):
+            output = json.loads(self.run_show("leaf1", "show ip route vrf all"))
+        self.assertEqual(output["command"], "show ip route vrf all")
+        self.host_client.exec.assert_called_once_with("lab-a", "leaf1", "Cli -p 15 -c 'show ip route vrf all'")
+
+    def test_run_show_command_makes_no_host_call_on_a_refusal(self):
+        for case, arguments in self.refusals().items():
+            with self.subTest(case=case):
+                self.call_refusal(*arguments)
+        self.client_class.assert_not_called()

@@ -1,6 +1,7 @@
 """Tests for the deploy service that runs the stored topology of a lab on its host."""
 
 import re
+from contextlib import suppress
 from unittest import mock
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -40,12 +41,14 @@ from containerlab_orchestrator.deploy import (
     write_node_state,
 )
 from containerlab_orchestrator.models import Lab, LabNode
+from containerlab_orchestrator.redeploy import redeploy_lab
 from containerlab_orchestrator.tests.test_build import BuildLabTestCase
 
 DIGEST = "sha256:" + "a1" * 32
 SERVER_ERROR_PREFIX = "Host clab01: POST /api/v1/labs returned HTTP 500: "
 LOCKED_LAB_READ = re.compile(r"FROM [`\"]containerlab_orchestrator_lab[`\"] .*FOR UPDATE", re.DOTALL)
 OLD_INSPECT = [{"old": 1}]
+OLD_CHECK = {"result": "pass", "checks": []}
 OLD_ADDRESS = "172.20.30.50"
 PLANNED_ADDRESSES = {"arista1": "172.20.30.2", "leaf1": "172.20.30.3"}
 
@@ -375,7 +378,9 @@ class DeployLabResultTestCase(DeployLabTestCase):  # pylint: disable=too-many-an
                         pass
                 self.assertEqual(self._lab().status.name, status)
                 self.assertEqual(save.call_count, 1)
-                self.assertEqual(save.call_args.kwargs, {"update_fields": ["status", "last_inspect", "last_updated"]})
+                self.assertEqual(
+                    save.call_args.kwargs, {"update_fields": ["status", "last_inspect", "last_check", "last_updated"]}
+                )
                 self.assertGreater(self._lab().last_updated, start)
                 self.assertEqual(self._lab().last_inspect, last_inspect)
 
@@ -416,6 +421,24 @@ class DeployLabResultTestCase(DeployLabTestCase):  # pylint: disable=too-many-an
                 except ValidationError:
                     pass
                 self.client_mock.close.assert_called_once_with()
+
+    def test_deploy_and_redeploy_clear_last_check_on_success_and_failure(self):
+        self.client_mock.destroy.return_value = {"message": "Lab 'build-lab' destroyed successfully"}
+        cases = (
+            (deploy_lab, LabStatusChoices.BUILT, None, LabStatusChoices.DEPLOYED),
+            (deploy_lab, LabStatusChoices.FAILED, api_error(500), LabStatusChoices.FAILED),
+            (redeploy_lab, LabStatusChoices.DEPLOYED, None, LabStatusChoices.DEPLOYED),
+            (redeploy_lab, LabStatusChoices.DEPLOYED, api_error(500), LabStatusChoices.FAILED),
+        )
+        with mock.patch("containerlab_orchestrator.redeploy.ClabApiClient", return_value=self.client_mock):
+            for job, start, deploy_error, expected in cases:
+                with self.subTest(job=job.__name__, expected=expected):
+                    self._set_status(start)
+                    Lab.objects.filter(pk=self.lab.pk).update(last_check=OLD_CHECK)
+                    self.client_mock.deploy.side_effect = deploy_error
+                    with suppress(ValidationError):
+                        job(self.lab)
+                    self.assertEqual((self._lab().status.name, self._lab().last_check), (expected, {}))
 
 
 class DeployLabFailureTestCase(DeployLabTestCase):  # pylint: disable=too-many-ancestors

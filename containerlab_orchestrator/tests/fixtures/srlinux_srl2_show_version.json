@@ -1,0 +1,9 @@
+{
+  "basic system info": {
+    "Hostname": "srl2",
+    "Chassis Type": "7220 IXR-D2L",
+    "OS": "SR Linux",
+    "Software Version": "v26.7.2",
+    "Architecture": "x86_64"
+  }
+}

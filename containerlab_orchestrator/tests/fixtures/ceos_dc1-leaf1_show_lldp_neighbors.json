@@ -1,0 +1,52 @@
+{
+    "tablesLastChangeTime": 1796225057.096412,
+    "tablesInserts": 7,
+    "tablesDeletes": 0,
+    "tablesDrops": 0,
+    "tablesAgeOuts": 0,
+    "lldpNeighbors": [
+        {
+            "port": "Ethernet49",
+            "neighborDevice": "dc1-spine1",
+            "neighborPort": "Ethernet1",
+            "ttl": 120
+        },
+        {
+            "port": "Ethernet50",
+            "neighborDevice": "dc1-spine2",
+            "neighborPort": "Ethernet1",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-spine1",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-leaf3",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-leaf4",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-leaf2",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-spine2",
+            "neighborPort": "Management0",
+            "ttl": 120
+        }
+    ],
+    "lldpSwagNeighbors": []
+}

@@ -36,6 +36,9 @@ MAX_CLAB_TIMEOUT = 7200
 LAB_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 """The lab name rule of clab-api-server."""
 
+NODE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+"""The node name rule of clab-api-server. It also keeps a comma out of the `nodes` filter of the exec call."""
+
 SECRET_READ_MESSAGE = "Host {host}: cannot read the HTTP(S) {secret_type}. Check the credentials of host {host}."  # noqa: S105
 """The error for an HTTP(S) secret of the host that the job cannot read."""
 
@@ -49,9 +52,18 @@ class ClabApiError(Exception):
         server_message: The JSON `error` text of the server, or None.
         timed_out: True when the server got the request but sent no response in time.
         unreachable: True when the job cannot reach the server.
+        connection_closed: True when the connection closed before a response came. timed_out is then also True.
     """
 
-    def __init__(self, message, status_code=None, server_message=None, timed_out=False, unreachable=False):
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        message,
+        status_code=None,
+        server_message=None,
+        timed_out=False,
+        unreachable=False,
+        connection_closed=False,
+    ):
         """Keep the message and the details of the failure."""
         super().__init__(message)
         self.message = message
@@ -59,6 +71,7 @@ class ClabApiError(Exception):
         self.server_message = server_message
         self.timed_out = timed_out
         self.unreachable = unreachable
+        self.connection_closed = connection_closed
 
 
 class ClabApiClient:
@@ -155,6 +168,17 @@ class ClabApiClient:
             params={"cleanup": "true" if cleanup else "false", "timeout": f"{clab_timeout}s"},
         )
 
+    def exec(self, name, node, command):
+        """Run the command in one node of the lab and return the server result.
+
+        Raises:
+            ClabApiError: If the lab or node name is not valid, or the call fails.
+        """
+        path = self._lab_path(name)
+        if not isinstance(node, str) or not NODE_NAME_PATTERN.fullmatch(node):
+            raise ClabApiError(f"Host {self.host}: the node name {node!r} is not valid.")
+        return self._request("POST", f"{path}/exec", params={"nodes": node}, json={"command": command})
+
     def _clab_timeout(self):
         """Return the containerlab timeout in seconds: the request timeout setting, to a maximum of MAX_CLAB_TIMEOUT."""
         return min(self.timeout[1], MAX_CLAB_TIMEOUT)
@@ -204,6 +228,7 @@ class ClabApiClient:
                 f"Host {self.host}: {method} {path} was sent, but the connection closed before a response came. "
                 "The lab state is unknown.",
                 timed_out=True,
+                connection_closed=True,
             )
         raise ClabApiError(
             f"Host {self.host}: cannot reach {self.base_url}: {type(failure).__name__}.", unreachable=True

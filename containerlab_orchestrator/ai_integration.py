@@ -26,6 +26,9 @@ AI_TOOLS_MODULE = "containerlab_orchestrator.ai_tools"
 AI_PLANNER_MODULE = "containerlab_orchestrator.ai_planner"
 """The module that registers the Plan Lab From Request Job when it is imported."""
 
+AI_CHECKER_MODULE = "containerlab_orchestrator.ai_checker"
+"""The module that registers the Check Lab Against Intent Job when it is imported."""
+
 AI_JOB_TOOLS_MODULE = "containerlab_orchestrator.ai_job_tools"
 """The module that writes the AI Tool records of the lab Jobs."""
 
@@ -37,7 +40,7 @@ NOT_INSTALLED_WARNING = (
 
 
 def register_ai_integration(app_config):
-    """Register the lab tools and the planner Job if enable_ai_integration is True and nautobot-ai-models is installed.
+    """Register the lab tools and the agent Jobs if enable_ai_integration is True and nautobot-ai-models is installed.
 
     Then connect the handler that writes the lab Job records at each migrate. With any other value of the setting,
     do nothing. With the setting True and no nautobot-ai-models, log a warning.
@@ -49,4 +52,5 @@ def register_ai_integration(app_config):
         return
     import_module(AI_TOOLS_MODULE)
     import_module(AI_PLANNER_MODULE)
+    import_module(AI_CHECKER_MODULE)
     nautobot_database_ready.connect(import_module(AI_JOB_TOOLS_MODULE).write_job_tools, sender=app_config)

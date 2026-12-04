@@ -1,0 +1,64 @@
+{
+    "interfaceStatuses": {
+        "Ethernet1": {
+            "description": "SERVER_dc1-host1_eth1",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": false,
+            "autoNegotiateActive": false,
+            "interfaceType": "EbraTestPhyPort",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        },
+        "Ethernet49": {
+            "description": "P2P_dc1-spine1_Ethernet1",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": false,
+            "autoNegotiateActive": false,
+            "interfaceType": "EbraTestPhyPort",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        },
+        "Ethernet50": {
+            "description": "P2P_dc1-spine2_Ethernet1",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": false,
+            "autoNegotiateActive": false,
+            "interfaceType": "EbraTestPhyPort",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        },
+        "Management0": {
+            "description": "",
+            "linkStatus": "connected",
+            "duplex": "duplexFull",
+            "bandwidth": 1000000000,
+            "autoNegotigateActive": true,
+            "autoNegotiateActive": true,
+            "interfaceType": "10/100/1000",
+            "vlanInformation": {
+                "interfaceMode": "routed",
+                "interfaceForwardingModel": "routed"
+            },
+            "lineProtocolStatus": "up",
+            "interfaceDamped": false
+        }
+    }
+}

@@ -1,0 +1,29 @@
+{
+  "neighbor summary": [
+    {
+      "network-instance": "default",
+      "state": [
+        {
+          "Net-Inst": "default",
+          "Peer": "10.0.0.1",
+          "Group": "ebgp",
+          "Flags": "S",
+          "Peer-AS": 65002,
+          "State": "established",
+          "Uptime": "00h02m03s",
+          "AFI/SAFI [Rx/Active/Tx]": "ipv4-unicast [0/0/0]"
+        }
+      ],
+      "config": [
+        {
+          "network-instance": "default",
+          "configured-peers": 1,
+          "configured-up-peers": 1,
+          "disabled-peers": 0,
+          "dynamic-peers": 0,
+          "peer-flag-legend": "Peer flag legend:\n  S   Static neighbor"
+        }
+      ]
+    }
+  ]
+}

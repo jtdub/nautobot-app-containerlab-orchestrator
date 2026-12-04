@@ -42,7 +42,7 @@ from containerlab_orchestrator.validators import (
     validate_trimmed_name,
 )
 
-LAB_JOB_FIELDS = frozenset({"status", "topology_yaml", "built_at", "last_inspect"})
+LAB_JOB_FIELDS = frozenset({"status", "topology_yaml", "built_at", "last_inspect", "last_check"})
 """The lab fields that only the jobs write."""
 
 
@@ -380,6 +380,7 @@ class Lab(PrimaryModel):  # pylint: disable=too-many-ancestors
     topology_yaml = models.TextField(blank=True, editable=False, verbose_name="Topology YAML")
     built_at = models.DateTimeField(null=True, blank=True, editable=False, verbose_name="Built at")
     last_inspect = models.JSONField(default=dict, blank=True, editable=False, verbose_name="Last inspect")
+    last_check = models.JSONField(default=dict, blank=True, editable=False, verbose_name="Last check")
 
     class Meta:
         """Meta attributes for Lab.

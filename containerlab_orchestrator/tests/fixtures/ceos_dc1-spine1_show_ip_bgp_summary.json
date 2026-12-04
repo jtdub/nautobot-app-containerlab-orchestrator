@@ -1,0 +1,71 @@
+{
+    "vrfs": {
+        "default": {
+            "vrf": "default",
+            "routerId": "10.255.0.1",
+            "asn": "65100",
+            "peers": {
+                "10.1.0.1": {
+                    "description": "dc1-leaf1_Ethernet49",
+                    "version": 4,
+                    "msgReceived": 11,
+                    "msgSent": 12,
+                    "inMsgQueue": 0,
+                    "outMsgQueue": 0,
+                    "asn": "65101",
+                    "prefixAccepted": 2,
+                    "prefixReceived": 2,
+                    "upDownTime": 1796224982.209422,
+                    "underMaintenance": false,
+                    "peerState": "Established",
+                    "prefixAdvertised": 7
+                },
+                "10.1.0.3": {
+                    "description": "dc1-leaf2_Ethernet49",
+                    "version": 4,
+                    "msgReceived": 10,
+                    "msgSent": 12,
+                    "inMsgQueue": 0,
+                    "outMsgQueue": 0,
+                    "asn": "65102",
+                    "prefixAccepted": 2,
+                    "prefixReceived": 2,
+                    "upDownTime": 1796225050.110057,
+                    "underMaintenance": false,
+                    "peerState": "Established",
+                    "prefixAdvertised": 7
+                },
+                "10.1.0.5": {
+                    "description": "dc1-leaf3_Ethernet49",
+                    "version": 4,
+                    "msgReceived": 10,
+                    "msgSent": 13,
+                    "inMsgQueue": 0,
+                    "outMsgQueue": 0,
+                    "asn": "65103",
+                    "prefixAccepted": 2,
+                    "prefixReceived": 2,
+                    "upDownTime": 1796224992.939165,
+                    "underMaintenance": false,
+                    "peerState": "Established",
+                    "prefixAdvertised": 7
+                },
+                "10.1.0.7": {
+                    "description": "dc1-leaf4_Ethernet49",
+                    "version": 4,
+                    "msgReceived": 10,
+                    "msgSent": 13,
+                    "inMsgQueue": 0,
+                    "outMsgQueue": 0,
+                    "asn": "65104",
+                    "prefixAccepted": 2,
+                    "prefixReceived": 2,
+                    "upDownTime": 1796225000.430516,
+                    "underMaintenance": false,
+                    "peerState": "Established",
+                    "prefixAdvertised": 7
+                }
+            }
+        }
+    }
+}

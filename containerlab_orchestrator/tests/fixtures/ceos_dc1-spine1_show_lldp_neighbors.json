@@ -1,0 +1,64 @@
+{
+    "tablesLastChangeTime": 1796225057.096572,
+    "tablesInserts": 9,
+    "tablesDeletes": 0,
+    "tablesDrops": 0,
+    "tablesAgeOuts": 0,
+    "lldpNeighbors": [
+        {
+            "port": "Ethernet1",
+            "neighborDevice": "dc1-leaf1",
+            "neighborPort": "Ethernet49",
+            "ttl": 120
+        },
+        {
+            "port": "Ethernet2",
+            "neighborDevice": "dc1-leaf2",
+            "neighborPort": "Ethernet49",
+            "ttl": 120
+        },
+        {
+            "port": "Ethernet3",
+            "neighborDevice": "dc1-leaf3",
+            "neighborPort": "Ethernet49",
+            "ttl": 120
+        },
+        {
+            "port": "Ethernet4",
+            "neighborDevice": "dc1-leaf4",
+            "neighborPort": "Ethernet49",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-leaf1",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-leaf3",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-leaf4",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-leaf2",
+            "neighborPort": "Management0",
+            "ttl": 120
+        },
+        {
+            "port": "Management0",
+            "neighborDevice": "dc1-spine2",
+            "neighborPort": "Management0",
+            "ttl": 120
+        }
+    ],
+    "lldpSwagNeighbors": []
+}

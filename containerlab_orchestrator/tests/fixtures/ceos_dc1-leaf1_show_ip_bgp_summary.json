@@ -1,0 +1,41 @@
+{
+    "vrfs": {
+        "default": {
+            "vrf": "default",
+            "routerId": "10.255.0.11",
+            "asn": "65101",
+            "peers": {
+                "10.1.0.0": {
+                    "description": "dc1-spine1_Ethernet1",
+                    "version": 4,
+                    "msgReceived": 12,
+                    "msgSent": 11,
+                    "inMsgQueue": 0,
+                    "outMsgQueue": 0,
+                    "asn": "65100",
+                    "prefixAccepted": 7,
+                    "prefixReceived": 7,
+                    "upDownTime": 1796224982.210359,
+                    "underMaintenance": false,
+                    "peerState": "Established",
+                    "prefixAdvertised": 3
+                },
+                "10.1.0.8": {
+                    "description": "dc1-spine2_Ethernet1",
+                    "version": 4,
+                    "msgReceived": 12,
+                    "msgSent": 13,
+                    "inMsgQueue": 0,
+                    "outMsgQueue": 0,
+                    "asn": "65100",
+                    "prefixAccepted": 7,
+                    "prefixReceived": 7,
+                    "upDownTime": 1796225052.012544,
+                    "underMaintenance": false,
+                    "peerState": "Established",
+                    "prefixAdvertised": 9
+                }
+            }
+        }
+    }
+}

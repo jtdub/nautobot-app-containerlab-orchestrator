@@ -20,7 +20,7 @@ from containerlab_orchestrator.constants import APP_NAME
 from containerlab_orchestrator.tests.test_app_config import DEFAULT_SETTINGS
 
 APP_DIR = Path(ai_integration.__file__).resolve().parent
-AI_MODULES = {"ai_tools.py", "ai_job_tools.py", "ai_planner.py"}
+AI_MODULES = {"ai_tools.py", "ai_job_tools.py", "ai_planner.py", "ai_agent_run.py", "ai_checker.py"}
 """The only app modules that may import nautobot_ai_models."""
 
 
@@ -53,7 +53,7 @@ class RegisterAIIntegrationTestCase(SimpleTestCase):
             self.register(True, installed=False).assert_not_called()
         self.assertEqual([record.getMessage() for record in logs.records], [NOT_INSTALLED_WARNING])
 
-    def test_register_ai_integration_imports_the_planner_when_the_setting_is_on(self):
+    def test_register_ai_integration_imports_the_checker_in_order(self):
         with mock.patch.object(ai_integration.apps, "is_installed", return_value=True) as is_installed:
             with with_setting(True), mock.patch.object(ai_integration, "import_module") as import_module:
                 with mock.patch.object(ai_integration, "nautobot_database_ready"):
@@ -64,6 +64,7 @@ class RegisterAIIntegrationTestCase(SimpleTestCase):
             [
                 mock.call("containerlab_orchestrator.ai_tools"),
                 mock.call("containerlab_orchestrator.ai_planner"),
+                mock.call("containerlab_orchestrator.ai_checker"),
                 mock.call("containerlab_orchestrator.ai_job_tools"),
             ],
         )
