@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from django.test import SimpleTestCase
+from nautobot.apps.testing import TestCase
 
 from containerlab_orchestrator import check_rules
 from containerlab_orchestrator.check_rules import PARSERS, linked_ports, node_rows
@@ -87,7 +87,7 @@ def rows_of(intent_node, node_outputs, ports=frozenset({"eth49", "eth50", "eth1"
     ]
 
 
-class CeosParsersTestCase(SimpleTestCase):
+class CeosParsersTestCase(TestCase):
     """Test the ceos parsers on the recorded output."""
 
     def test_ceos_parsers_read_the_recorded_output(self):
@@ -108,7 +108,7 @@ class CeosParsersTestCase(SimpleTestCase):
                 self.assertIsInstance(parsers["ospf"](json.loads(recorded(node, OSPF))), list)
 
 
-class LldpRulesTestCase(SimpleTestCase):
+class LldpRulesTestCase(TestCase):
     """Test the LLDP rows of the rule table."""
 
     def test_lldp_passes_for_the_peer_name_and_port_of_the_cable(self):
@@ -153,7 +153,7 @@ class LldpRulesTestCase(SimpleTestCase):
         self.assertEqual({row[0] for row in rows}, {"interface"})
 
 
-class InterfaceRulesTestCase(SimpleTestCase):
+class InterfaceRulesTestCase(TestCase):
     """Test the interface rows of the rule table."""
 
     def test_interface_rows_compare_the_oper_state_with_enabled_in_nautobot(self):
@@ -182,7 +182,7 @@ class InterfaceRulesTestCase(SimpleTestCase):
         self.assertEqual(rows_of(node_intent, found), [])
 
 
-class SessionRulesTestCase(SimpleTestCase):
+class SessionRulesTestCase(TestCase):
     """Test the BGP and OSPF rows of the rule table."""
 
     def test_bgp_established_passes_and_other_states_fail(self):
@@ -216,7 +216,7 @@ class SessionRulesTestCase(SimpleTestCase):
         self.assertEqual(rows_of(intent(), outputs()), [])
 
 
-class CommandErrorTestCase(SimpleTestCase):
+class CommandErrorTestCase(TestCase):
     """Test the error rows of a command that gives no usable output."""
 
     def test_command_error_gives_one_error_row(self):
@@ -265,7 +265,7 @@ class CommandErrorTestCase(SimpleTestCase):
                 )
 
 
-class CleanDemoTestCase(SimpleTestCase):
+class CleanDemoTestCase(TestCase):
     """Test the rows of the recorded output of the demo lab."""
 
     def test_clean_demo_output_gives_only_pass_and_no_lldp_row_for_linux_peers(self):
@@ -284,7 +284,7 @@ class CleanDemoTestCase(SimpleTestCase):
         self.assertTrue(all(row["return_code"] == 0 for row in rows))
 
 
-class LinkedPortsTestCase(SimpleTestCase):
+class LinkedPortsTestCase(TestCase):
     """Test the container ports of each node in the stored topology."""
 
     def test_linked_ports_reads_the_link_endpoints_of_each_node(self):
