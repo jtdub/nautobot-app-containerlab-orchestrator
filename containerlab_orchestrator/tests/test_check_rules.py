@@ -1,8 +1,8 @@
 """Tests for the rule table of a lab check and the ceos output parsers."""
 
 import json
-from functools import partial
 from pathlib import Path
+from unittest.mock import patch
 
 from nautobot.apps.testing import TestCase
 
@@ -231,8 +231,10 @@ class SessionRulesTestCase(TestCase):
                 )
 
     def test_ospf_two_way_fails_for_no_role(self):
-        row = partial(check_rules._row, {"node": "leaf1", "check": "ospf", "command": OSPF, "return_code": 0})
-        self.assertEqual(check_rules._ospf_row(row, "10.0.0.6", "ethernet-1/1", "two-way", None)["result"], "fail")
+        neighbors = [("10.0.0.6", "Ethernet49", "two-way", None)]
+        with patch.dict(PARSERS["ceos"], {"ospf": lambda data: neighbors}):
+            rows = rows_of(intent(), outputs())
+        self.assertEqual(rows, [("ospf", "10.0.0.6", "fail", "OSPF neighbor 10.0.0.6 on Ethernet49 is two-way.")])
 
     def test_node_with_no_bgp_and_no_ospf_session_gets_no_session_row(self):
         self.assertEqual(rows_of(intent(), outputs()), [])
