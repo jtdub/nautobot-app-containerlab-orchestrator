@@ -304,16 +304,10 @@ class AIPlannerTestCase(TransactionTestCase):
 
     def test_refused_bindings_names_each_binding_that_is_not_on_the_allow_list(self):
         agent = self.create_agent("Lab planner")
-        registered = {
-            "kind": self.kinds.REGISTERED,
-            "module": self.agent_run.ai_tools.__name__,
-            "writable": False,
-            "job": None,
-        }
         for name in self.planner.PLANNER_TOOLS:
-            self.bind_tool(agent, name, **registered)
+            bind_registered_tool(agent, name)
         self.assertEqual(self.planner._refused_bindings(agent), [])  # pylint: disable=protected-access
-        self.bind_tool(agent, "clab_list_host_images", **registered)
+        bind_registered_tool(agent, "clab_list_host_images")
         tools = apps.get_model(AI_MODELS_APP, "AITool").objects
         tools.filter(name="clab_list_labs").update(module="other_app.ai_tools")
         tools.filter(name="clab_get_lab_inspect").update(kind=self.kinds.JOB)
@@ -330,6 +324,13 @@ class AIPlannerTestCase(TransactionTestCase):
         self.assertFalse(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
         apps.get_model(AI_MODELS_APP, "AIAgentSubagent").objects.create(parent=supervisor, subagent=specialist)
         self.assertTrue(self.planner._has_subagents(supervisor))  # pylint: disable=protected-access
+
+
+def bind_registered_tool(agent, name):
+    """Bind the read-only AI Tool of the name that this app registers to the agent."""
+    kinds = importlib.import_module(f"{AI_MODELS_APP}.choices").AIToolKindChoices
+    module = importlib.import_module(AI_AGENT_RUN_MODULE).ai_tools.__name__
+    AIPlannerTestCase.bind_tool(agent, name, kind=kinds.REGISTERED, module=module, writable=False, job=None)
 
 
 def submit_call(**arguments):

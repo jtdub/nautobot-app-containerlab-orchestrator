@@ -46,7 +46,6 @@ class AgentRunTestCase(TransactionTestCase):
         """Import the agent run module and the nautobot-ai-models names."""
         super().setUpClass()
         cls.agent_run = importlib.import_module(AI_AGENT_RUN_MODULE)
-        cls.kinds = importlib.import_module(f"{AI_MODELS_APP}.choices").AIToolKindChoices
         cls.statuses = importlib.import_module(f"{AI_MODELS_APP}.choices").AIAgentThreadStatusChoices
 
     def setUp(self):
@@ -62,14 +61,8 @@ class AgentRunTestCase(TransactionTestCase):
         return self.agent_run.invoke_agent(self.job, built, self.agent, "Check the lab.", soft_time_limit)
 
     def test_refused_bindings_uses_the_allow_list_that_the_caller_gives(self):
-        registered = {
-            "kind": self.kinds.REGISTERED,
-            "module": self.agent_run.ai_tools.__name__,
-            "writable": False,
-            "job": None,
-        }
         for name in ("clab_list_labs", "clab_get_lab_topology"):
-            test_ai_planner.AIPlannerTestCase.bind_tool(self.agent, name, **registered)
+            test_ai_planner.bind_registered_tool(self.agent, name)
         refused_bindings = self.agent_run.refused_bindings
         self.assertEqual(refused_bindings(self.agent, frozenset({"clab_list_labs", "clab_get_lab_topology"})), [])
         self.assertEqual(refused_bindings(self.agent, frozenset({"clab_list_labs"})), ["clab_get_lab_topology"])
