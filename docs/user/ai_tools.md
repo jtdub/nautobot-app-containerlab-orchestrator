@@ -383,6 +383,10 @@ The Job refuses these before it runs a show command or calls a model:
 - An agent with a subagent, and a spent AI usage budget.
 - A lab with more checkable nodes than the `max_check_nodes` setting.
 
+The Job does not refuse a user without the view permission on lab nodes or on devices. Give the user both permissions.
+A node whose device the user cannot view is a `skipped` row. Without the view permission on lab nodes,
+`run_show_command` answers `Lab <lab> has no node <node>.` for each node, and the report has weak explanations or none.
+
 The agent runs only when a row is `fail` or `error`, so a clean lab uses no tokens. If the agent run fails, gives no
 explanation, or reaches the Job time limit of 900 seconds, the Job writes the report with no explanations and logs a
 warning. The Job also gives no explanations when the Nautobot intent of the lab or the text of the failed rows is more
