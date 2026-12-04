@@ -79,7 +79,9 @@ def _ceos_ospf(data):
 
 
 def _srlinux_list(data, key):
-    """Return the list of the key in SR Linux output. SR Linux leaves out the list of a report with no entry.
+    """Return the list of the key in SR Linux output.
+
+    SR Linux leaves out the list of a report with no entry.
 
     Raises:
         TypeError: If the value is not a list, so that the output gives an error row.
@@ -122,7 +124,10 @@ def _srlinux_interfaces(data):
 
 
 def _srlinux_bgp(data):
-    """Return the BGP sessions of SR Linux output as (peer, state, admin_down) tuples. The flag "-" marks admin down."""
+    """Return the BGP sessions of SR Linux output as (peer, state, admin_down) tuples.
+
+    The flag "-" marks admin down.
+    """
     sessions = []
     for instance in _srlinux_report(data, "neighbor summary"):
         for item in _srlinux_list(instance, "state"):
