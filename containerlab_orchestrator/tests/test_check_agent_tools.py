@@ -17,6 +17,7 @@ from containerlab_orchestrator import check_agent_tools
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.check_agent_tools import (
     AGENT_TEXT_LIMIT,
+    DUPLICATE_ROW_MESSAGE,
     EXPLANATIONS_TYPE_MESSAGE,
     ROW_INDEX_MESSAGE,
     TEXT_MESSAGE,
@@ -172,8 +173,32 @@ class CheckAgentToolsTestCase(TestCase):
                 self.assertEqual(self.submit(accepted, [item]), expected)
         self.assertEqual(
             self.submit(accepted, [{"row": 0, "text": "a"}, {"row": 1, "text": "t" * 501}]),
-            "Row 0 is not a failed or error row.\nThe text of row 1 must be a string of 500 characters or less.",
+            "Row 0 is not a failed or error row.\nThe text of row 1 must be a string of 1 to 500 characters.",
         )
+
+    def test_explanations_tool_refuses_an_empty_and_a_blank_text(self):
+        accepted = self.accepted_class()
+        self.submit(accepted, [{"row": 1, "text": "First."}])
+        for text in ("", "   ", "\n\t"):
+            with self.subTest(text=text):
+                self.assertEqual(self.submit(accepted, [{"row": 3, "text": text}]), TEXT_MESSAGE.format(row=3))
+                self.assertEqual(accepted.value, {1: "First."})
+
+    def test_explanations_tool_refuses_two_items_for_one_row(self):
+        accepted = self.accepted_class()
+        self.submit(accepted, [{"row": 1, "text": "First."}])
+        explanations = [
+            {"row": 3, "text": "a"},
+            {"row": 1, "text": "b"},
+            {"row": 3, "text": "c"},
+            {"row": 1, "text": "d"},
+            {"row": 3, "text": "e"},
+        ]
+        self.assertEqual(
+            self.submit(accepted, explanations),
+            "Row 3 has more than one explanation.\n" + DUPLICATE_ROW_MESSAGE.format(row=1),
+        )
+        self.assertEqual(accepted.value, {1: "First."})
 
     def test_rejected_explanations_keep_the_last_accepted(self):
         accepted = self.accepted_class()
