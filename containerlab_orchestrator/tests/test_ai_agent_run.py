@@ -113,6 +113,12 @@ class AgentRunTestCase(TransactionTestCase):
                 thread.delete()
         self.job.fail.assert_not_called()
 
+    def test_invoke_agent_saves_no_thread_when_the_usage_recorder_fails(self):
+        with mock.patch(f"{AI_AGENT_RUN_MODULE}.usage_recorder", side_effect=RuntimeError("no recorder")):
+            with self.assertRaises(RuntimeError):
+                self.invoke(mock.Mock())
+        self.assertFalse(self.threads.exists())
+
     def test_invoke_agent_time_limit_text_uses_the_given_seconds(self):
         run = self.invoke(mock.Mock(**{"invoke.side_effect": SoftTimeLimitExceeded()}), soft_time_limit=900)
         self.assertEqual(run.reason, "The agent did not finish in 900 seconds.")
