@@ -2,6 +2,7 @@
 
 import json
 
+from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.utils import timezone
 from nautobot.apps.jobs import Job, ObjectVar, register_jobs
@@ -13,6 +14,7 @@ from containerlab_orchestrator.check_agent_tools import ExecLog, explanations_to
 from containerlab_orchestrator.check_rules import CHECK_COMMANDS, linked_ports, node_rows
 from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
+from containerlab_orchestrator.constants import AI_TOOL_READ_TIMEOUT, HOST_TIMEOUT_MESSAGE
 from containerlab_orchestrator.jobs import error_lines, fail_access
 from containerlab_orchestrator.lab_check import (
     ERROR,
@@ -60,6 +62,11 @@ INTENT_TOO_LARGE_MESSAGE = "The intent of lab {lab} is too large for the agent. 
 AGENT_EXEC_MESSAGE = "The agent ran {command} on node {node}: return code {code}."
 """The log line of each show command that the agent ran."""
 
+CHECK_TIME_LIMIT_MESSAGE = (
+    f"The show commands of lab {{lab}} did not finish in {SOFT_TIME_LIMIT} seconds. The Job wrote no report."
+)
+"""The failure for show commands that use all the time of the Job."""
+
 CHECKED_MESSAGE = (
     "Checked lab {lab}: {result}. {pass} passed, {fail} failed, {skipped} skipped, {error} errors. "
     "Open the lab to see the report."
@@ -67,15 +74,29 @@ CHECKED_MESSAGE = (
 """The success line of the Job. A fail or incomplete result is a success too, because the check ran."""
 
 
+def _host_error_text(lab, error):
+    """Return the error text of a failed exec call: the host timeout text, or the message of the error."""
+    if error.timed_out and not error.connection_closed:
+        return HOST_TIMEOUT_MESSAGE.format(host=lab.host.name)
+    return error.message
+
+
 def _outputs(client, lab, node):
-    """Run each check command of the node kind, and return the ExecResult or the error text of each command."""
+    """Run each check command of the node kind, and return the ExecResult or the error text of each command.
+
+    After a host timeout, the remaining commands of the node do not run and get the same error text.
+    """
+    commands = list(CHECK_COMMANDS[KIND_GROUPS[node.kind.lower()]].values())
     outputs = {}
-    for command in CHECK_COMMANDS[KIND_GROUPS[node.kind.lower()]].values():
+    for position, command in enumerate(commands):
         try:
             response = client.exec(lab.name, node.node_name, exec_command_line(node.kind, command))
             outputs[command] = exec_result(response, node.node_name)
         except ClabApiError as error:
-            outputs[command] = error.message
+            outputs[command] = _host_error_text(lab, error)
+            if error.timed_out:
+                outputs.update(dict.fromkeys(commands[position + 1 :], outputs[command]))
+                break
         except ValueError as error:
             outputs[command] = str(error)
     return outputs
@@ -142,11 +163,14 @@ class CheckLabAgainstIntent(Job):
             self.fail(refusal, extra={"object": lab})
             return None
         started = lab.last_updated
-        client = ClabApiClient(lab.host)
+        client = ClabApiClient(lab.host, read_timeout=AI_TOOL_READ_TIMEOUT)
         try:
             rows, checkable_count, intent = _check_rows(client, lab, self.user)
         except (ValidationError, ImproperlyConfigured) as error:
             return self._fail_lines(error, lab)
+        except SoftTimeLimitExceeded:
+            self.fail(CHECK_TIME_LIMIT_MESSAGE.format(lab=lab), extra={"object": lab})
+            return None
         finally:
             client.close()
         if any(row["result"] in (FAIL, ERROR) for row in rows):

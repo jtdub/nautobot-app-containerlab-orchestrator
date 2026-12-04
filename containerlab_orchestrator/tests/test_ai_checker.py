@@ -25,7 +25,7 @@ from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.build import build_lab
 from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
-from containerlab_orchestrator.constants import APP_NAME
+from containerlab_orchestrator.constants import AI_TOOL_READ_TIMEOUT, APP_NAME, HOST_TIMEOUT_MESSAGE
 from containerlab_orchestrator.inspection import Found, InspectRead
 from containerlab_orchestrator.jobs import NO_CHANGE_MESSAGE
 from containerlab_orchestrator.management.commands import generate_containerlab_orchestrator_test_data as demo
@@ -273,6 +273,37 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
             (report["result"], report["checks"][LEAF1_LLDP_ROW]["explanation"]), ("incomplete", "Host error.")
         )
         self.chat_model_for.assert_called_once()
+
+    def test_job_skips_the_rest_of_a_node_after_a_host_timeout(self):
+        def exec_with_timeout(name, node, command_line):
+            if node == "dc1-leaf1":
+                raise ClabApiError("no response. The lab state is unknown. Run Inspect.", timed_out=True)
+            return recorded_exec(name, node, command_line)
+
+        self.exec.side_effect = exec_with_timeout
+        with mock.patch.object(self.checker, "ClabApiClient", wraps=ClabApiClient) as client_class:
+            job_result = self.run_job()
+        self.assertJobResultStatus(job_result)
+        client_class.assert_called_once_with(self.lab.host, read_timeout=AI_TOOL_READ_TIMEOUT)
+        self.assertEqual([call.args[1] for call in self.exec.call_args_list].count("dc1-leaf1"), 1)
+        errors = {
+            (row["check"], row["reason"])
+            for row in self.last_check()["checks"]
+            if row["node"] == "dc1-leaf1" and row["result"] == lab_check.ERROR
+        }
+        timeout_text = HOST_TIMEOUT_MESSAGE.format(host=self.lab.host.name)
+        self.assertEqual(errors, {(check, timeout_text) for check in lab_check.CHECKS})
+
+    def test_job_fails_with_no_report_when_the_show_commands_reach_the_time_limit(self):
+        self.exec.side_effect = SoftTimeLimitExceeded()
+        job_result = self.run_job()
+        self.assertJobResultStatus(job_result, JobResultStatusChoices.STATUS_FAILURE)
+        self.assertIn(
+            f"The show commands of lab {self.lab} did not finish in 900 seconds. The Job wrote no report.",
+            self.logs(job_result, LogLevelChoices.LOG_FAILURE),
+        )
+        self.assertEqual(self.last_check(), {})
+        self.chat_model_for.assert_not_called()
 
     def test_job_refuses_access_status_hidden_agent_bindings_subagents_budget_and_node_limit_before_an_exec_call(self):
         models = {name: apps.get_model(AI_MODELS_APP, name) for name in ("AIAgentSubagent", "AIUsageBudget")}
