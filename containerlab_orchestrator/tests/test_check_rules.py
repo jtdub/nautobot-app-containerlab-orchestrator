@@ -495,6 +495,12 @@ class SrlinuxTestCase(TestCase):
                 {"lldp": {"LLDP-Interface": [NAMED]}, "interface": up},
                 [("lldp", "pass", ""), ("interface", "pass", "")],
             ),
+            "unknown lldp report key": (intent(), {"lldp": {"other": []}}, [("lldp", "error", bad)]),
+            "unknown interface report key": (
+                enabled,
+                {"interface": {"other": []}},
+                [("interface", "error", unreadable(SRL_INTERFACES))],
+            ),
             "unknown bgp report key": (intent(), {"bgp": {"other": []}}, [("bgp", "error", unreadable(SRL_BGP))]),
             "unknown ospf report key": (intent(), {"ospf": {"other": []}}, [("ospf", "error", unreadable(SRL_OSPF))]),
             "missing key": (
