@@ -17,7 +17,13 @@ from containerlab_orchestrator.deploy import lock_lab
 from containerlab_orchestrator.inspection import read_containers
 from containerlab_orchestrator.mapper import resolve_mapping
 from containerlab_orchestrator.show_commands import WRAPPERS
-from containerlab_orchestrator.topology import SRL_KINDS, _name_problem, _node_order, linkable_cables
+from containerlab_orchestrator.topology import (
+    SRL_KINDS,
+    _name_problem,
+    _node_order,
+    _visible_device_pks,
+    linkable_cables,
+)
 
 CHECKS = ("lldp", "interface", "bgp", "ospf")
 """The checks of each node, in report order."""
@@ -42,6 +48,9 @@ NO_COMMANDS_MESSAGE = "Node {node} has kind {kind}, which has no allowed show co
 
 NO_DEVICE_MESSAGE = "Node {node} has no device in Nautobot."
 """The reason for a node whose device was deleted."""
+
+HIDDEN_DEVICE_MESSAGE = "You cannot view the device of node {node}."
+"""The reason for a node whose device the user cannot view."""
 
 NOT_RUNNING_MESSAGE = "Node {node} does not run on the host."
 """The reason for a node with no running container."""
@@ -72,19 +81,22 @@ def _has_commands(node):
     return node.kind.lower() in WRAPPERS
 
 
-def skip_reason(node, running_names):
+def skip_reason(node, running_names, visible_device_ids):
     """Return the reason that the node is not checkable, or "" for a checkable node.
 
-    The order of the reasons is: stub, no device, kind with no wrapper, not running.
+    The order of the reasons is: stub, no device, device that the user cannot view, kind with no wrapper, not running.
 
     Args:
         node: The LabNode row.
         running_names: The node names that run on the host now.
+        visible_device_ids: The pks of the devices that the user can view.
     """
     if node.is_stub:
         return NO_COMMANDS_MESSAGE.format(node=node.node_name, kind=node.kind)
     if node.device_id is None:
         return NO_DEVICE_MESSAGE.format(node=node.node_name)
+    if node.device_id not in visible_device_ids:
+        return HIDDEN_DEVICE_MESSAGE.format(node=node.node_name)
     if not _has_commands(node):
         return NO_COMMANDS_MESSAGE.format(node=node.node_name, kind=node.kind)
     if node.node_name not in running_names:
@@ -105,12 +117,23 @@ def live_states(client, lab):
     }
 
 
-def checkable_nodes(lab, running_names):
-    """Return the checkable nodes of the lab, and one skipped row for each other node, in node name order."""
+def checkable_nodes(lab, user, running_names):
+    """Return the checkable nodes of the lab, and one skipped row for each other node, in node name order.
+
+    A node whose device the user cannot view is not checkable. `lab_intent` with the same arguments has a key for
+    each checkable node.
+
+    Args:
+        lab: The lab.
+        user: The user whose view permission on devices limits the check, or None for no limit.
+        running_names: The node names that run on the host now.
+    """
+    lab_nodes = list(lab.lab_nodes.order_by("node_name"))
+    visible_device_ids = _visible_device_pks({node.device_id for node in lab_nodes if node.device_id}, user)
     nodes = []
     rows = []
-    for node in lab.lab_nodes.order_by("node_name"):
-        reason = skip_reason(node, running_names)
+    for node in lab_nodes:
+        reason = skip_reason(node, running_names, visible_device_ids)
         if reason:
             rows.append(
                 {
@@ -168,7 +191,7 @@ def _peer_intents(pairs, nodes, running_names, container_names):
                 "node": far_node.node_name,
                 "device": far_node.device.name,
                 "interface": far.name,
-                "checkable": not skip_reason(far_node, running_names),
+                "checkable": not skip_reason(far_node, running_names, nodes.keys()),
             }
     return peers
 
@@ -176,21 +199,20 @@ def _peer_intents(pairs, nodes, running_names, container_names):
 def lab_intent(lab, user, running_names):
     """Return the Nautobot intent of each checkable node of the lab, by node name.
 
-    The intent uses the cable rules of the topology builder. A peer device that the user cannot view is
-    `{"hidden": true}`, with no name. A stub peer gives the outside device and interface.
+    The intent uses the cable rules of the topology builder. A node whose device the user cannot view gets no intent,
+    and as a peer it is `{"hidden": true}`, with no name. A stub peer gives the outside device and interface.
 
     Args:
         lab: The lab.
-        user: The user whose view permission hides a peer device, or None.
+        user: The user whose view permission on devices limits the intent, or None for no limit.
         running_names: The node names that run on the host now.
 
     Raises:
         ImproperlyConfigured: If a device has no mapping and the default_node_mapping setting is not valid.
     """
-    nodes = {
-        node.device_id: node
-        for node in lab.lab_nodes.filter(is_stub=False, device__isnull=False).select_related("device")
-    }
+    device_nodes = list(lab.lab_nodes.filter(is_stub=False, device__isnull=False).select_related("device"))
+    visible_device_ids = _visible_device_pks({node.device_id for node in device_nodes}, user)
+    nodes = {node.device_id: node for node in device_nodes if node.device_id in visible_device_ids}
     devices = sorted((node.device for node in nodes.values()), key=_node_order)
     mappings = {device.pk: resolve_mapping(device) for device in devices}
     pairs, container_names = linkable_cables(devices, mappings, user, [])
@@ -200,7 +222,7 @@ def lab_intent(lab, user, running_names):
     intent = {
         node.node_name: {"node": node.node_name, "device": node.device.name, "kind": node.kind, "interfaces": []}
         for node in sorted(nodes.values(), key=lambda node: node.node_name)
-        if not skip_reason(node, running_names)
+        if not skip_reason(node, running_names, visible_device_ids)
     }
     for interface, peer in peers.items():
         node = nodes[interface.parent.pk]

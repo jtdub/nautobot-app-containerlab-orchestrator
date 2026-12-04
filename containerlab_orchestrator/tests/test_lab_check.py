@@ -19,6 +19,7 @@ from containerlab_orchestrator.inspection import Found, InspectRead
 from containerlab_orchestrator.lab_check import (
     CHECK_CHANGED_MESSAGE,
     CHECK_LAB_DELETED_MESSAGE,
+    HIDDEN_DEVICE_MESSAGE,
     FAIL,
     INCOMPLETE,
     NO_COMMANDS_MESSAGE,
@@ -57,8 +58,8 @@ def check_row(result, node="leaf1", check="interface"):
 class SkipReasonTestCase(TestCase):
     """Test the reason that a node is not checkable."""
 
-    def test_skip_reason_follows_the_order_stub_no_device_kind_not_running(self):
-        device_id = uuid.uuid4()
+    def test_skip_reason_follows_the_order_stub_no_device_hidden_kind_not_running(self):
+        device_id, hidden_id = uuid.uuid4(), uuid.uuid4()
         cases = {
             "stub of a kind with no wrapper, not running": (
                 LabNode(node_name="wan1", is_stub=True, kind="linux"),
@@ -67,6 +68,10 @@ class SkipReasonTestCase(TestCase):
             "no device, kind with no wrapper, not running": (
                 LabNode(node_name="leaf1", kind="linux"),
                 NO_DEVICE_MESSAGE.format(node="leaf1"),
+            ),
+            "device that the user cannot view, kind with no wrapper, not running": (
+                LabNode(node_name="host9", device_id=hidden_id, kind="linux"),
+                HIDDEN_DEVICE_MESSAGE.format(node="host9"),
             ),
             "kind with no wrapper, not running": (
                 LabNode(node_name="host1", device_id=device_id, kind="linux"),
@@ -81,7 +86,7 @@ class SkipReasonTestCase(TestCase):
         }
         for case, (node, expected) in cases.items():
             with self.subTest(case=case):
-                self.assertEqual(skip_reason(node, {"leaf1", "wan1", "host1"}), expected)
+                self.assertEqual(skip_reason(node, {"leaf1", "wan1", "host1"}, {device_id}), expected)
 
 
 class LiveStateTestCase(TestCase):
@@ -223,7 +228,7 @@ class WriteCheckReportTestCase(TestCase):
         ):
             LabNode.objects.create(lab=self.lab, node_name=name, kind=kind, image="ceos:4.37.0F", **extra)
 
-        nodes, rows = checkable_nodes(self.lab, {"leaf1", "host1", "stub-wan1", "spine1"})
+        nodes, rows = checkable_nodes(self.lab, None, {"leaf1", "host1", "stub-wan1", "spine1"})
 
         self.assertEqual([node.node_name for node in nodes], ["leaf1"])
         self.assertEqual(
@@ -246,6 +251,20 @@ class WriteCheckReportTestCase(TestCase):
                 "command": "",
                 "return_code": None,
             },
+        )
+
+    def test_checkable_nodes_skips_a_node_whose_device_the_user_cannot_view(self):
+        devices = create_lab_devices()
+        for name in ("leaf1", "leaf2"):
+            LabNode.objects.create(lab=self.lab, node_name=name, kind="ceos", image="ceos:4.37.0F", device=devices[name])
+        self.add_permissions("dcim.view_device", constraints={"name": "leaf1"})
+
+        nodes, rows = checkable_nodes(self.lab, self.user, {"leaf1", "leaf2"})
+
+        self.assertEqual([node.node_name for node in nodes], ["leaf1"])
+        self.assertEqual(
+            [(row["node"], row["result"], row["reason"], row["command"]) for row in rows],
+            [("leaf2", SKIPPED, HIDDEN_DEVICE_MESSAGE.format(node="leaf2"), "")],
         )
 
     def test_lab_save_keeps_last_check(self):
@@ -350,11 +369,29 @@ class LabIntentTestCase(TopologyTestCase):
         intent = lab_intent(self.lab, self.user, self.RUNNING)
 
         self.assertEqual(self.interfaces(intent, "arista2")["Ethernet9"]["peer"], {"hidden": True})
+        self.assertEqual(list(intent), ["arista1", "arista2"])
+        for name in ("GigabitEthernet0/2", "GigabitEthernet0/10"):
+            with self.subTest(interface=name):
+                self.assertEqual(self.interfaces(intent, "arista1")[name]["peer"], {"hidden": True})
+        for hidden_name in ("nokia1", "host1", "ethernet-1/1"):
+            self.assertNotIn(hidden_name, json.dumps(intent))
         self.assertNotIn("wan2", json.dumps(intent))
         self.assertNotIn("Uplink-secret", json.dumps(intent))
         self.assertEqual(
             self.interfaces(lab_intent(self.lab, None, self.RUNNING), "arista2")["Ethernet9"]["peer"],
             {"stub": True, "device": "wan2", "interface": "Uplink-secret"},
+        )
+
+    def test_lab_intent_has_each_node_that_checkable_nodes_gives_for_a_restricted_user(self):
+        self.add_permissions("dcim.view_device", constraints={"name__in": ["arista1", "arista2", "wan1"]})
+
+        nodes, rows = checkable_nodes(self.lab, self.user, self.RUNNING)
+        intent = lab_intent(self.lab, self.user, self.RUNNING)
+
+        self.assertEqual([node.node_name for node in nodes], list(intent))
+        self.assertEqual(
+            {row["node"]: row["reason"] for row in rows if row["node"] in ("nokia1", "host1")},
+            {"nokia1": HIDDEN_DEVICE_MESSAGE.format(node="nokia1"), "host1": HIDDEN_DEVICE_MESSAGE.format(node="host1")},
         )
 
     def test_lab_intent_leaves_out_mgmt_only_breakout_and_non_interface_cables(self):

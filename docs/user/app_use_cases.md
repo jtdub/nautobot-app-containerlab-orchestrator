@@ -1285,6 +1285,7 @@ A node that the job cannot check gets one `skipped` row, with one of these reaso
 |---|---|
 | `Node <node> has kind <kind>, which has no allowed show commands.` | The node is a stub node, or its kind has no allowed show commands. |
 | `Node <node> has no device in Nautobot.` | The device of the node was deleted. |
+| `You cannot view the device of node <node>.` | The user of the job cannot view the device of the node. The job runs no show command on it. |
 | `Node <node> does not run on the host.` | The container of the node does not run now. |
 
 The panel shows all stored text as plain text. The labs REST API returns the report in the read-only field
