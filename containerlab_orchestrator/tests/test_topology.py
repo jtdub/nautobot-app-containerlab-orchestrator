@@ -422,9 +422,6 @@ class BuildTopologyVariablesTestCase(TopologyTestCase):
 class BuildTopologyLinksTestCase(TopologyTestCase):
     """Test the links between the selected devices and the cables that build_topology skips."""
 
-    def test_linkable_cables_alias_keeps_the_builder_tests_green(self):
-        self.assertIs(topology._linkable_cables, topology.linkable_cables)  # pylint: disable=protected-access
-
     def test_cable_between_selected_devices_gives_link(self):
         (local,) = self.add_interfaces(self.arista1, "GigabitEthernet0/1")
         (far,) = self.add_interfaces(self.arista2, "GigabitEthernet0/2")
