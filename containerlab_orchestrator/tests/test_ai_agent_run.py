@@ -7,8 +7,7 @@ from unittest import mock
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
-from django.test import SimpleTestCase
-from nautobot.apps.testing import TransactionTestCase
+from nautobot.apps.testing import TestCase, TransactionTestCase
 
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.tests import test_ai_planner
@@ -22,7 +21,7 @@ NEEDS_AGENTS = unittest.skipUnless(
 
 
 @NEEDS_AGENTS
-class AcceptedTestCase(SimpleTestCase):
+class AcceptedTestCase(TestCase):
     """Keep the last accepted value between threads."""
 
     def test_accepted_keeps_a_deep_copy_of_a_list(self):
