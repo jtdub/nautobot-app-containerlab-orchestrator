@@ -153,7 +153,7 @@ class CheckLabAgainstIntent(Job):
         name = "Check Lab Against Intent"
         description = (
             "Run show commands on each node of a deployed lab, compare them with Nautobot, and write a pass or fail "
-            "report to the lab. An AI agent explains each failure. The Job changes nothing on the lab."
+            "report to the lab. An AI agent explains each failure. The Job changes only the stored check report."
         )
         has_sensitive_variables = False
         soft_time_limit = SOFT_TIME_LIMIT

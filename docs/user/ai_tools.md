@@ -351,8 +351,8 @@ thread only when its Job Result has ended.
 
 The **Check Lab Against Intent** Job runs four show commands (LLDP, interfaces, BGP, and OSPF) on each node of a
 Deployed lab. Fixed rules compare the output with the cables and the interfaces in Nautobot, and give each row a
-result. If a row fails, an AI agent explains the cause. The agent cannot change a result. The Job writes the report to the "Last check" panel
-of the lab page. It changes nothing on the lab or on the host.
+result. If a row fails, an AI agent explains the cause. The agent cannot change a result. The Job writes the report
+to the "Last check" panel of the lab page. It changes only that report, and it changes nothing on the host.
 
 1. Install the `ai-agents` extra, turn on the integration, and run **Sync AI Tools**.
 2. Open **Jobs**, and enable **Check Lab Against Intent**.
