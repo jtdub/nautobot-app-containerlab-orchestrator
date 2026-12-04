@@ -363,8 +363,8 @@ to the "Last check" panel of the lab page. It changes only that report, and it c
 
 The Job gives the agent three more tools. Do not bind a tool of these names:
 
-- `run_show_command` runs one allowed show command on a node of the lab of the Job. It returns 8000 characters of
-  output at most. The Job log gives each command that the agent ran and its return code.
+- `run_show_command` runs one allowed show command on a node of the lab of the Job. It cuts `stdout` and `stderr`
+  to 8000 characters each. The Job log gives each command that the agent ran and its return code.
 - `nautobot_intent` returns the cables and the interfaces in Nautobot of each checked node.
 - `submit_explanations` sends one text of 500 characters or less for each failed or error row.
 
