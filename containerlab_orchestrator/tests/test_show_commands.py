@@ -4,7 +4,8 @@ import ast
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
-from django.test import SimpleTestCase, override_settings
+from django.test import override_settings
+from nautobot.apps.testing import TestCase
 
 from containerlab_orchestrator import show_commands
 from containerlab_orchestrator.constants import APP_NAME
@@ -60,7 +61,7 @@ def app_module_path(name):
     return None
 
 
-class LabCheckImportsTestCase(SimpleTestCase):
+class LabCheckImportsTestCase(TestCase):
     """Test that the lab check modules load with no AI module."""
 
     def test_lab_check_modules_import_no_ai_module(self):
@@ -78,7 +79,7 @@ class LabCheckImportsTestCase(SimpleTestCase):
         self.assertIn(APP_DIR / "topology.py", seen)
 
 
-class AllowedCommandsTestCase(SimpleTestCase):
+class AllowedCommandsTestCase(TestCase):
     """Test the allow list of each node kind."""
 
     def test_allowed_commands_joins_the_defaults_and_the_setting_for_the_kind_group(self):
@@ -175,7 +176,7 @@ class AllowedCommandsTestCase(SimpleTestCase):
             self.assertEqual(allowed_commands("srl"), DEFAULT_COMMANDS["srlinux"])
 
 
-class ExecHelpersTestCase(SimpleTestCase):
+class ExecHelpersTestCase(TestCase):
     """Test the command line and the result of one exec call."""
 
     def test_exec_command_line_quotes_the_command_and_refuses_a_command_off_the_list(self):
