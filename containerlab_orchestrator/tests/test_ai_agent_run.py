@@ -12,10 +12,7 @@ from nautobot.apps.testing import TransactionTestCase
 
 from containerlab_orchestrator.ai_integration import AI_MODELS_APP
 from containerlab_orchestrator.tests import test_ai_planner
-from containerlab_orchestrator.tests.test_ai_planner import SCRIPTED_USAGE, scripted_chat_model
-
-AI_AGENT_RUN_MODULE = "containerlab_orchestrator.ai_agent_run"
-"""The module of the shared agent run steps. It imports nautobot_ai_models, so the tests import it late."""
+from containerlab_orchestrator.tests.test_ai_planner import AI_AGENT_RUN_MODULE, SCRIPTED_USAGE, scripted_chat_model
 
 NEEDS_AGENTS = unittest.skipUnless(
     apps.is_installed(AI_MODELS_APP) and importlib.util.find_spec("langchain") is not None,
