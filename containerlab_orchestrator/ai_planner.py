@@ -114,7 +114,10 @@ _build_failure = build_failure
 
 
 class AcceptedPlan(Accepted):
-    """The values of the last plan that submit_lab_plan accepted, shared safely between threads."""
+    """The values of the last plan that submit_lab_plan accepted, shared safely between threads.
+
+    The plan holds model instances, so each copy is shallow.
+    """
 
     def accept(self, value):
         """Keep a shallow copy of the values as the accepted plan."""
@@ -126,6 +129,8 @@ class AcceptedPlan(Accepted):
         """Return a shallow copy of the accepted values, or None."""
         with self._lock:
             return None if self._value is None else dict(self._value)
+
+    value = values
 
 
 def _viewable_group(dynamic_group_id, user):

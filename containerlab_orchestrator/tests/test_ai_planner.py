@@ -250,6 +250,15 @@ class AIPlannerTestCase(TransactionTestCase):
         self.submit_plan(accepted=accepted, device_filter={"bogus": ["x"]})
         self.assertIsNone(accepted.values)
 
+    def test_accepted_plan_value_keeps_the_same_dynamic_group_instance(self):
+        group = DynamicGroup.objects.create(
+            name="Lab leaves", content_type=ContentType.objects.get_for_model(Device), filter={"role": ["leaf"]}
+        )
+        accepted = self.planner.AcceptedPlan()
+        accepted.accept({"name": "lab-new", "dynamic_group": group})
+        self.assertIs(accepted.value["dynamic_group"], group)
+        self.assertIs(accepted.values["dynamic_group"], group)
+
     def test_submit_lab_plan_names_the_free_subnet_tool_of_the_job(self):
         tool = self.planner._submit_tool(  # pylint: disable=protected-access
             self.hosts[0], self.user, self.planner.AcceptedPlan(), self.tool
