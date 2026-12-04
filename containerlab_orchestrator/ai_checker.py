@@ -240,13 +240,19 @@ class CheckLabAgainstIntent(Job):
             built = build_agent(agent, extra_tools=tools, user=self.user)
         except (AgentBuildError, ImportError, ImproperlyConfigured) as error:
             return self._no_explanation(ai_agent_run.build_failure(error))
-        first_message = CHECK_FIRST_MESSAGE.format(lab=lab, rows=failed_rows)
-        run = ai_agent_run.invoke_agent(self, built, agent, first_message, _seconds_left(run_start))
+        run = ai_agent_run.invoke_agent(
+            self, built, agent, CHECK_FIRST_MESSAGE.format(lab=lab, rows=failed_rows), _seconds_left(run_start)
+        )
         self._log_exec_calls(log)
         if run.reason:
             return self._no_explanation(run.reason)
+        return self._accepted_explanations(run, accepted)
+
+    def _accepted_explanations(self, run, accepted):
+        """Log the last answer of the agent, and return its accepted explanations that are not blank, by row index."""
         answer = ai_agent_run.code_block(run.answer["messages"][-1].text[: ai_agent_run.ANSWER_LIMIT])
-        self.logger.info(ai_agent_run.LAST_ANSWER_MESSAGE.format(answer=answer))
+        last_answer = ai_agent_run.LAST_ANSWER_MESSAGE.format(answer=answer)
+        self.logger.info(last_answer)
         explained = {index: text for index, text in (accepted.value or {}).items() if text.strip()}
         return explained or self._no_explanation(NOT_SUBMITTED_REASON)
 
