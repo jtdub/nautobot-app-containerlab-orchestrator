@@ -52,9 +52,18 @@ class ClabApiError(Exception):
         server_message: The JSON `error` text of the server, or None.
         timed_out: True when the server got the request but sent no response in time.
         unreachable: True when the job cannot reach the server.
+        connection_closed: True when the connection closed before a response came. timed_out is then also True.
     """
 
-    def __init__(self, message, status_code=None, server_message=None, timed_out=False, unreachable=False):
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        message,
+        status_code=None,
+        server_message=None,
+        timed_out=False,
+        unreachable=False,
+        connection_closed=False,
+    ):
         """Keep the message and the details of the failure."""
         super().__init__(message)
         self.message = message
@@ -62,6 +71,7 @@ class ClabApiError(Exception):
         self.server_message = server_message
         self.timed_out = timed_out
         self.unreachable = unreachable
+        self.connection_closed = connection_closed
 
 
 class ClabApiClient:
@@ -218,6 +228,7 @@ class ClabApiClient:
                 f"Host {self.host}: {method} {path} was sent, but the connection closed before a response came. "
                 "The lab state is unknown.",
                 timed_out=True,
+                connection_closed=True,
             )
         raise ClabApiError(
             f"Host {self.host}: cannot reach {self.base_url}: {type(failure).__name__}.", unreachable=True

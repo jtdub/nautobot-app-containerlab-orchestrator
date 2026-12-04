@@ -208,12 +208,12 @@ def clab_free_mgmt_subnet(host: str, *, user) -> str:
 
 @register_ai_tool(writable=False, takes_user=True)
 def clab_run_show_command(lab_id: str, node: str, command: str, *, user) -> str:
-    """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node."""
+    """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node. After a host error, run clab_get_lab_inspect to see the state of the node."""
     lab = _viewable_lab(lab_id, user)
     if lab is None:
         return NO_LAB_MESSAGE
     command = command.strip()
-    lab_node, refusal = show_command_refusal(lab, node, command)
+    lab_node, refusal = show_command_refusal(lab, user, node, command)
     if refusal:
         return refusal
     client = ClabApiClient(lab.host, read_timeout=AI_TOOL_READ_TIMEOUT)

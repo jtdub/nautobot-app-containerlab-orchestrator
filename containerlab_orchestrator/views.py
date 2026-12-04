@@ -6,7 +6,7 @@ from typing import NamedTuple
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
 from django.template.defaultfilters import date as format_date
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.html import format_html, format_html_join
@@ -115,30 +115,41 @@ class LastCheckPanel(Panel):
     """Show the stored check report of the lab as escaped text, or a message when the lab has no report."""
 
     def render_body_content(self, context):
-        """Return the panel body for the check report of the lab in the context."""
+        """Return the panel body for the check report of the lab in the context.
+
+        A damaged stored report shows the same message as no report.
+        """
         check = context["object"].last_check
-        if not check:
-            return format_html("<p>{}</p>", NO_CHECK_TEXT)
-        counts = check.get("counts", {})
-        summary = format_html(
-            '<p><span class="{}">{}</span> {} &middot; Agent: {} &middot; <a href="{}">Job Result</a></p><p>{}</p>',
-            CHECK_BADGE_CLASSES.get(check.get("result"), CHECK_BADGE_CLASSES[INCOMPLETE]),
-            check.get("result", ""),
-            _check_time(check.get("checked_at", "")),
-            check.get("agent", ""),
-            reverse("extras:jobresult", kwargs={"pk": check.get("job_result_id")}),
-            CHECK_COUNTS_TEXT.format(**{result: counts.get(result, 0) for result in ROW_RESULTS}),
-        )
-        headings = format_html_join(
-            "", '<th class="text-body-secondary">{}</th>', ((heading,) for heading in CHECK_COLUMNS.values())
-        )
-        rows = format_html_join("", "<tr>{}</tr>", ((_row_cells(row),) for row in check.get("checks", [])))
-        return format_html(
-            '{}<table class="table table-hover nb-table-headings"><thead><tr>{}</tr></thead><tbody>{}</tbody></table>',
-            summary,
-            headings,
-            rows,
-        )
+        if check:
+            try:
+                return _check_report(check)
+            except (AttributeError, TypeError, ValueError, NoReverseMatch):
+                pass
+        return format_html("<p>{}</p>", NO_CHECK_TEXT)
+
+
+def _check_report(check):
+    """Return the escaped summary and table of one stored check report."""
+    counts = check.get("counts", {})
+    summary = format_html(
+        '<p><span class="{}">{}</span> {} &middot; Agent: {} &middot; <a href="{}">Job Result</a></p><p>{}</p>',
+        CHECK_BADGE_CLASSES.get(check.get("result"), CHECK_BADGE_CLASSES[INCOMPLETE]),
+        check.get("result", ""),
+        _check_time(check.get("checked_at", "")),
+        check.get("agent", ""),
+        reverse("extras:jobresult", kwargs={"pk": check.get("job_result_id")}),
+        CHECK_COUNTS_TEXT.format(**{result: counts.get(result, 0) for result in ROW_RESULTS}),
+    )
+    headings = format_html_join(
+        "", '<th class="text-body-secondary">{}</th>', ((heading,) for heading in CHECK_COLUMNS.values())
+    )
+    rows = format_html_join("", "<tr>{}</tr>", ((_row_cells(row),) for row in check.get("checks", [])))
+    return format_html(
+        '{}<table class="table table-hover nb-table-headings"><thead><tr>{}</tr></thead><tbody>{}</tbody></table>',
+        summary,
+        headings,
+        rows,
+    )
 
 
 def _check_time(text):

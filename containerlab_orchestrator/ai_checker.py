@@ -90,7 +90,7 @@ def _check_rows(client, lab, user):
     """
     states = live_states(client, lab)
     running_names = {node for node, state in states.items() if state == inspection.RUNNING}
-    nodes, rows = checkable_nodes(lab, running_names)
+    nodes, rows = checkable_nodes(lab, user, running_names)
     check_node_limit(lab, len(nodes))
     intent = lab_intent(lab, user, running_names)
     ports = linked_ports(lab.topology_yaml)
@@ -189,7 +189,11 @@ class CheckLabAgainstIntent(Job):
         accepted, log = ai_agent_run.Accepted(), ExecLog()
         try:
             _, tool = require_langchain()
-            tools = [lab_exec_tool(lab, log, tool), intent_tool(intent, tool), explanations_tool(rows, accepted, tool)]
+            tools = [
+                lab_exec_tool(lab, self.user, log, tool),
+                intent_tool(intent, tool),
+                explanations_tool(rows, accepted, tool),
+            ]
             built = build_agent(agent, extra_tools=tools, user=self.user)
         except (AgentBuildError, ImportError, ImproperlyConfigured) as error:
             return self._no_explanation(ai_agent_run.build_failure(error))

@@ -29,7 +29,7 @@ from containerlab_orchestrator.constants import APP_NAME
 from containerlab_orchestrator.inspection import Found, InspectRead
 from containerlab_orchestrator.jobs import NO_CHANGE_MESSAGE
 from containerlab_orchestrator.management.commands import generate_containerlab_orchestrator_test_data as demo
-from containerlab_orchestrator.models import Lab
+from containerlab_orchestrator.models import Lab, LabNode
 from containerlab_orchestrator.show_commands import DEFAULT_COMMANDS, EXEC_RESULT_MESSAGE, exec_command_line
 from containerlab_orchestrator.tests import test_ai_planner
 from containerlab_orchestrator.tests.fixtures import create_lab_statuses, grant_permission
@@ -49,22 +49,20 @@ COMMANDS = {exec_command_line("ceos", command): command for command in DEFAULT_C
 LEAF1_LLDP_ROW = 4
 """The row of the dc1-leaf1 LLDP failure after the cable delete: four skipped Linux hosts come first."""
 
-SPINE1_LLDP_ROW = 12
-"""The row of the dc1-spine1 LLDP failure after the cable delete."""
-
 
 def recorded_exec(name, node, command_line):
     """Return the exec response of clab-api-server with the recorded stdout of the command on the node."""
     return exec_response(f"clab-{name}-{node}", stdout=recorded(node, COMMANDS[command_line]))
 
 
-def checker_user(username, skip=()):
+def checker_user(username, skip=(), device_constraints=None):
     """Return a new user with the permissions of the Job, except the lab actions or the targets in `skip`."""
     user = get_user_model().objects.create_user(username=username)
     for action in ("view", "change"):
         if action not in skip:
             grant_permission(user, Lab, action)
-    grant_permission(user, Device, "view")
+    grant_permission(user, Device, "view", device_constraints)
+    grant_permission(user, LabNode, "view")
     if "agent" not in skip:
         grant_permission(user, apps.get_model(AI_MODELS_APP, "AIAgent"), "view")
     return user
@@ -164,7 +162,6 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
     def test_job_writes_a_fail_report_with_agent_explanations(self):
         self.delete_leaf1_uplink()
         explanations = [{"row": LEAF1_LLDP_ROW, "text": "The cable is missing in Nautobot."}]
-        explanations.append({"row": SPINE1_LLDP_ROW, "text": " "})
         show = tool_call("run_show_command", {"node": "dc1-leaf1", "command": "show lldp neighbors | json"})
         submit = tool_call("submit_explanations", {"explanations": explanations})
         job_result = self.run_job([show, submit, "Done."])
@@ -185,6 +182,28 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
             infos,
         )
         self.assertTrue(any(line.startswith("The last answer of the agent:") for line in infos))
+
+    def test_job_skips_a_node_whose_device_the_user_cannot_view(self):
+        visible = list(Device.objects.exclude(name="dc1-spine1").values_list("name", flat=True))
+        user = checker_user("restricted", device_constraints={"name__in": visible})
+        job_result = self.run_job(user=user)
+        self.assertJobResultStatus(job_result)
+        rows = [row for row in self.last_check()["checks"] if row["node"] == "dc1-spine1"]
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "node": "dc1-spine1",
+                    "check": "",
+                    "subject": "dc1-spine1",
+                    "result": lab_check.SKIPPED,
+                    "reason": lab_check.HIDDEN_DEVICE_MESSAGE.format(node="dc1-spine1"),
+                    "command": "",
+                    "return_code": None,
+                }
+            ],
+        )
+        self.assertEqual({call.args[1] for call in self.exec.call_args_list}, {"dc1-leaf1"})
 
     def test_job_writes_an_incomplete_report_when_no_node_is_checkable(self):
         lab_check.read_containers.return_value = InspectRead([], Found.NONE_LEFT, [])

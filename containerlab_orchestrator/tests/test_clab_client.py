@@ -368,6 +368,7 @@ class ClabApiClientTestCase(TestCase):  # pylint: disable=too-many-public-method
             self.logged_in_client().deploy("lab1", TOPOLOGY_YAML)
         error = context.exception
         self.assertTrue(error.timed_out)
+        self.assertFalse(error.connection_closed)
         self.assertIsNone(error.status_code)
         self.assertIn("no response came in 660 seconds", error.message)
         self.assertIn("Run Inspect", error.message)
@@ -381,6 +382,7 @@ class ClabApiClientTestCase(TestCase):  # pylint: disable=too-many-public-method
             self.logged_in_client().destroy("lab1")
         error = context.exception
         self.assertTrue(error.timed_out)
+        self.assertTrue(error.connection_closed)
         self.assertIsNone(error.status_code)
         self.assertEqual(
             error.message,

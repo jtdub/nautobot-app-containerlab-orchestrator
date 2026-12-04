@@ -6,6 +6,7 @@ The agent can run a tool on a thread of its own. There, the tool closes its data
 
 import functools
 import threading
+from collections import Counter
 
 from django.db import connection
 
@@ -33,8 +34,11 @@ EXPLANATIONS_TYPE_MESSAGE = "Send a list of objects with row and text."
 ROW_INDEX_MESSAGE = "Row {row} is not a failed or error row."
 """The answer for a row index that does not point to a fail or error row."""
 
-TEXT_MESSAGE = f"The text of row {{row}} must be a string of {EXPLANATION_LIMIT} characters or less."
-"""The answer for an explanation text that is not a string or is too long."""
+TEXT_MESSAGE = f"The text of row {{row}} must be a string of 1 to {EXPLANATION_LIMIT} characters."
+"""The answer for an explanation text that is not a string, is blank, or is too long."""
+
+DUPLICATE_ROW_MESSAGE = "Row {row} has more than one explanation."
+"""The answer for a row index that occurs in more than one item of a call."""
 
 EXPLANATIONS_ACCEPTED_MESSAGE = "Accepted: explanations for {count} rows."
 """The answer when the tool keeps the explanations."""
@@ -75,8 +79,8 @@ def _closes_connection(function):
     return run
 
 
-def lab_exec_tool(lab, log, tool):
-    """Return the run_show_command tool of one run, bound to the lab of the Job."""
+def lab_exec_tool(lab, user, log, tool):
+    """Return the run_show_command tool of one run, bound to the lab and the user of the Job."""
 
     @tool
     @_closes_connection
@@ -86,7 +90,7 @@ def lab_exec_tool(lab, log, tool):
         if current is None:
             return CHECK_LAB_DELETED_MESSAGE.format(lab=lab.name)
         command = command.strip()
-        lab_node, refusal = show_command_refusal(current, node, command)
+        lab_node, refusal = show_command_refusal(current, user, node, command)
         if refusal:
             return refusal
         client = ClabApiClient(current.host, read_timeout=AI_TOOL_READ_TIMEOUT)
@@ -116,7 +120,7 @@ def _explanation_error(item, explainable_rows):
     row, text = item["row"], item["text"]
     if isinstance(row, bool) or not isinstance(row, int) or row not in explainable_rows:
         return ROW_INDEX_MESSAGE.format(row=row)
-    if not isinstance(text, str) or len(text) > EXPLANATION_LIMIT:
+    if not isinstance(text, str) or not text.strip() or len(text) > EXPLANATION_LIMIT:
         return TEXT_MESSAGE.format(row=row)
     return ""
 
@@ -134,8 +138,11 @@ def explanations_tool(rows, accepted, tool):
     @tool
     @_closes_connection
     def submit_explanations(explanations: list[dict]) -> str:
-        """Send one short explanation for each row with result fail or error, as a list of {"row": <row index>, "text": <500 characters or less>}. A new call replaces the explanations of the last accepted call."""
-        errors = [error for error in (_explanation_error(item, explainable_rows) for item in explanations) if error]
+        """Send one short explanation for each row with result fail or error, as a list of {"row": <row index>, "text": <1 to 500 characters>}, with one item for each row. A new call replaces the explanations of the last accepted call."""
+        checked = [(item, _explanation_error(item, explainable_rows)) for item in explanations]
+        errors = [error for _, error in checked if error]
+        row_counts = Counter(item["row"] for item, error in checked if not error)
+        errors += [DUPLICATE_ROW_MESSAGE.format(row=row) for row, count in row_counts.items() if count > 1]
         if errors:
             return "\n".join(errors)
         explained = {item["row"]: item["text"] for item in explanations}

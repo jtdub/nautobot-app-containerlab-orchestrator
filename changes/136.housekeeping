@@ -1,4 +1,2 @@
 Moved the agent run steps of the Plan Lab From Request Job into a module that later agent Jobs share.
-Added the rules and the ceos output parsers of the lab check.
-Added the SR Linux output parsers of the lab check.
-Added the agent tools of the lab check.
+Added the output parsers and the agent tools of the lab check, for the ceos and SR Linux kinds.

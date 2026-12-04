@@ -2,8 +2,9 @@
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from nautobot.apps.testing import TestCase
 
 from containerlab_orchestrator import check_rules, lab_check
 from containerlab_orchestrator.check_rules import PARSERS, linked_ports, node_rows
@@ -17,7 +18,7 @@ EMPTY_OUTPUTS.update({OSPF: {"vrfs": {}}, VERSION: {}})
 
 
 def recorded(node, command, group="ceos"):
-    """Return the recorded stdout of the command of the command list on the node."""
+    """Return the fixture stdout of the command of the command list on the node."""
     words = command.removesuffix(" | json").removesuffix(" | as json").replace(" ", "_")
     return (FIXTURES / f"{group}_{node}_{words}.json").read_text(encoding="utf-8")
 
@@ -87,7 +88,7 @@ def rows_of(intent_node, node_outputs, ports=frozenset({"eth49", "eth50", "eth1"
     ]
 
 
-class CeosParsersTestCase(SimpleTestCase):
+class CeosParsersTestCase(TestCase):
     """Test the ceos parsers on the recorded output."""
 
     def test_ceos_parsers_read_the_recorded_output(self):
@@ -108,13 +109,21 @@ class CeosParsersTestCase(SimpleTestCase):
                 self.assertIsInstance(parsers["ospf"](json.loads(recorded(node, OSPF))), list)
 
 
-class LldpRulesTestCase(SimpleTestCase):
+class LldpRulesTestCase(TestCase):
     """Test the LLDP rows of the rule table."""
 
     def test_lldp_passes_for_the_peer_name_and_port_of_the_cable(self):
         node_intent = intent(interface("Ethernet49", peer("spine1", "Ethernet1", device="dc1-spine1")))
         found = outputs(lldp={"lldpNeighbors": [neighbor("Ethernet49", "DC1-Spine1.lab.example", "ethernet1")]})
         self.assertEqual(rows_of(node_intent, found)[0], ("lldp", "Ethernet49", "pass", ""))
+
+    def test_lldp_name_match_ignores_the_domain_only_when_one_name_has_none(self):
+        cases = {"spine1.dc2": "fail", "spine1": "pass", "SPINE1.DC1": "pass"}
+        for peer_device, result in cases.items():
+            with self.subTest(peer_device=peer_device):
+                node_intent = intent(interface("Ethernet49", peer(peer_device, "Ethernet1")))
+                found = outputs(lldp={"lldpNeighbors": [neighbor("Ethernet49", "spine1.dc1", "Ethernet1")]})
+                self.assertEqual(rows_of(node_intent, found)[0][2], result)
 
     def test_lldp_fails_for_no_neighbor_or_another_neighbor(self):
         node_intent = intent(interface("Ethernet49", peer("spine1", "Ethernet1")))
@@ -153,7 +162,7 @@ class LldpRulesTestCase(SimpleTestCase):
         self.assertEqual({row[0] for row in rows}, {"interface"})
 
 
-class InterfaceRulesTestCase(SimpleTestCase):
+class InterfaceRulesTestCase(TestCase):
     """Test the interface rows of the rule table."""
 
     def test_interface_rows_compare_the_oper_state_with_enabled_in_nautobot(self):
@@ -182,7 +191,7 @@ class InterfaceRulesTestCase(SimpleTestCase):
         self.assertEqual(rows_of(node_intent, found), [])
 
 
-class SessionRulesTestCase(SimpleTestCase):
+class SessionRulesTestCase(TestCase):
     """Test the BGP and OSPF rows of the rule table."""
 
     def test_bgp_established_passes_and_other_states_fail(self):
@@ -215,11 +224,26 @@ class SessionRulesTestCase(SimpleTestCase):
         found = outputs(ospf=ospf([ospf_entry("10.0.0.4", "2Ways", "DROTHER")]))
         self.assertEqual(rows_of(intent(), found), [("ospf", "10.0.0.4", "pass", "")])
 
+    def test_ospf_two_way_fails_for_a_role_that_is_not_drother(self):
+        for role in ("P2P", ""):
+            with self.subTest(role=role):
+                found = outputs(ospf=ospf([ospf_entry("10.0.0.5", "2Ways", role)]))
+                self.assertEqual(
+                    rows_of(intent(), found),
+                    [("ospf", "10.0.0.5", "fail", "OSPF neighbor 10.0.0.5 on Ethernet49 is 2Ways.")],
+                )
+
+    def test_ospf_two_way_fails_for_no_role(self):
+        neighbors = [("10.0.0.6", "Ethernet49", "two-way", None)]
+        with patch.dict(PARSERS["ceos"], {"ospf": lambda data: neighbors}):
+            rows = rows_of(intent(), outputs())
+        self.assertEqual(rows, [("ospf", "10.0.0.6", "fail", "OSPF neighbor 10.0.0.6 on Ethernet49 is two-way.")])
+
     def test_node_with_no_bgp_and_no_ospf_session_gets_no_session_row(self):
         self.assertEqual(rows_of(intent(), outputs()), [])
 
 
-class CommandErrorTestCase(SimpleTestCase):
+class CommandErrorTestCase(TestCase):
     """Test the error rows of a command that gives no usable output."""
 
     def test_command_error_gives_one_error_row(self):
@@ -268,7 +292,7 @@ class CommandErrorTestCase(SimpleTestCase):
                 )
 
 
-class CleanDemoTestCase(SimpleTestCase):
+class CleanDemoTestCase(TestCase):
     """Test the rows of the recorded output of the demo lab."""
 
     def test_clean_demo_output_gives_only_pass_and_no_lldp_row_for_linux_peers(self):
@@ -287,7 +311,22 @@ class CleanDemoTestCase(SimpleTestCase):
         self.assertTrue(all(row["return_code"] == 0 for row in rows))
 
 
-class LinkedPortsTestCase(SimpleTestCase):
+class CheckCommandsTestCase(TestCase):
+    """Test the default command of each ceos check."""
+
+    def test_ceos_check_commands_are_the_expected_commands(self):
+        self.assertEqual(
+            check_rules.CHECK_COMMANDS["ceos"],
+            {
+                "lldp": "show lldp neighbors | json",
+                "interface": "show interfaces status | json",
+                "bgp": "show ip bgp summary | json",
+                "ospf": "show ip ospf neighbor | json",
+            },
+        )
+
+
+class LinkedPortsTestCase(TestCase):
     """Test the container ports of each node in the stored topology."""
 
     def test_linked_ports_reads_the_link_endpoints_of_each_node(self):
@@ -310,6 +349,8 @@ SRL_PORTS = frozenset({"e1-49", "e1-50", "e1-1"})
 SPINE = peer("spine1", "ethernet-1/1", device="dc1-spine1")
 UNNAMED = {"Name": "ethernet-1/49", "Neighbor": "00:00:5E:00:53:01", "Neighbor Port": "ethernet-1/1"}
 """An SR Linux LLDP neighbor that sends no system name."""
+NAMED = {"Name": "ethernet-1/49", "Neighbor System Name": "dc1-spine1", "Neighbor Port": "ethernet-1/1"}
+"""An SR Linux LLDP neighbor that sends a system name and no chassis ID."""
 
 
 def srl_outputs(changes):
@@ -318,6 +359,11 @@ def srl_outputs(changes):
     for check, value in changes.items():
         data[SRL_COMMANDS[check]] = value
     return {command: ExecResult(0, json.dumps(value), "") for command, value in data.items()}
+
+
+def unreadable(command):
+    """Return the reason of the error row for SR Linux output of the command that the check cannot read."""
+    return check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=command, node="leaf1")
 
 
 def srl_lldp(*neighbors):
@@ -347,10 +393,10 @@ def srl_ospf(*neighbors):
     return {"instances": [{"netinst": "default", "name": "main", "neighbors_brief": brief}]}
 
 
-class SrlinuxTestCase(SimpleTestCase):
+class SrlinuxTestCase(TestCase):
     """Test the SR Linux parsers and the rule table for SR Linux output."""
 
-    def test_srlinux_parsers_read_the_recorded_output(self):
+    def test_srlinux_parsers_read_the_fixture_output(self):
         parsers = PARSERS["srlinux"]
         for node, far in (("srl1", "srl2"), ("srl2", "srl1")):
             with self.subTest(node=node):
@@ -375,7 +421,7 @@ class SrlinuxTestCase(SimpleTestCase):
         disabled = intent(interface("ethernet-1/49", HOST, enabled=False))
         down = [("interface", "fail", "ethernet-1/49 is down. Nautobot has it enabled.")]
         up = srl_ports("ethernet-1/49")
-        bad = check_rules.UNREADABLE_OUTPUT_MESSAGE.format(command=SRL_LLDP, node="leaf1")
+        bad = unreadable(SRL_LLDP)
         expected_spine = "Expected dc1-spine1 ethernet-1/1."
         cases = {
             "lldp pass": (
@@ -440,10 +486,26 @@ class SrlinuxTestCase(SimpleTestCase):
                 ],
             ),
             "null system name": (
-                intent(),
-                {"lldp": srl_lldp(("ethernet-1/49", None, "ethernet-1/1"))},
-                [("lldp", "error", bad)],
+                cabled,
+                {"lldp": srl_lldp(("ethernet-1/49", None, "ethernet-1/1")), "interface": up},
+                [
+                    ("lldp", "fail", f"{expected_spine} Found 00:00:5E:00:53:01 ethernet-1/1."),
+                    ("interface", "pass", ""),
+                ],
             ),
+            "system name and no chassis ID": (
+                cabled,
+                {"lldp": {"LLDP-Interface": [NAMED]}, "interface": up},
+                [("lldp", "pass", ""), ("interface", "pass", "")],
+            ),
+            "unknown lldp report key": (intent(), {"lldp": {"other": []}}, [("lldp", "error", bad)]),
+            "unknown interface report key": (
+                enabled,
+                {"interface": {"other": []}},
+                [("interface", "error", unreadable(SRL_INTERFACES))],
+            ),
+            "unknown bgp report key": (intent(), {"bgp": {"other": []}}, [("bgp", "error", unreadable(SRL_BGP))]),
+            "unknown ospf report key": (intent(), {"ospf": {"other": []}}, [("ospf", "error", unreadable(SRL_OSPF))]),
             "missing key": (
                 intent(),
                 {"lldp": {"LLDP-Interface": [{"Name": "ethernet-1/49"}]}},
