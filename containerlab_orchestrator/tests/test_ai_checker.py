@@ -72,7 +72,7 @@ def checker_user(username, skip=(), device_constraints=None):
     apps.is_installed(AI_MODELS_APP) and importlib.util.find_spec("langchain") is not None,
     "The checker needs the ai-agents extra.",
 )
-class CheckLabAgainstIntentTestCase(TransactionTestCase):
+class CheckLabAgainstIntentTestCase(TransactionTestCase):  # pylint: disable=too-many-public-methods
     """Run the Job on the demo lab, Deployed, with dc1-leaf1 and dc1-spine1 running. The agent runs tools on threads."""
 
     @classmethod
