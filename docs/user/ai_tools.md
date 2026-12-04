@@ -384,9 +384,9 @@ The Job refuses these before it runs a show command or calls a model:
 - A lab with more checkable nodes than the `max_check_nodes` setting.
 
 The agent runs only when a row is `fail` or `error`, so a clean lab uses no tokens. If the agent run fails, gives no
-explanation, or reaches the limit of 900 seconds, the Job writes the report with no explanations and logs a warning.
-The Job also gives no explanations when the Nautobot intent of the lab is more than 20000 characters. A blank
-explanation does not show in the report.
+explanation, or reaches the Job time limit of 900 seconds, the Job writes the report with no explanations and logs a
+warning. The Job also gives no explanations when the Nautobot intent of the lab or the text of the failed rows is more
+than 20000 characters. A blank explanation does not show in the report.
 
 A `fail` or `incomplete` result is a Job success, because the check ran. If the lab changes or leaves Deployed
 during the check, the Job writes no report and fails. Run the Job again.

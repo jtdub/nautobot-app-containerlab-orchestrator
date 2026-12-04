@@ -1,6 +1,7 @@
 """The Check Lab Against Intent Job: fixed rules check a deployed lab, and an AI agent explains each failure."""
 
 import json
+import time
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -14,7 +15,7 @@ from containerlab_orchestrator.check_agent_tools import ExecLog, explanations_to
 from containerlab_orchestrator.check_rules import CHECK_COMMANDS, linked_ports, node_rows
 from containerlab_orchestrator.choices import LabStatusChoices
 from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
-from containerlab_orchestrator.constants import AI_TOOL_READ_TIMEOUT, HOST_TIMEOUT_MESSAGE
+from containerlab_orchestrator.constants import AI_TOOL_READ_TIMEOUT, HOST_TIMEOUT_MESSAGE, TEXT_LIMIT
 from containerlab_orchestrator.jobs import error_lines, fail_access
 from containerlab_orchestrator.lab_check import (
     ERROR,
@@ -58,6 +59,9 @@ NOT_SUBMITTED_REASON = "it did not call submit_explanations with valid explanati
 
 INTENT_TOO_LARGE_MESSAGE = "The intent of lab {lab} is too large for the agent. The report has no explanations."
 """The warning for an intent that is too large to send to the agent."""
+
+ROWS_TOO_LARGE_MESSAGE = "The failed rows of lab {lab} are too large for the agent. The report has no explanations."
+"""The warning for failed rows that are too large to send to the agent."""
 
 AGENT_EXEC_MESSAGE = "The agent ran {command} on node {node}: return code {code}."
 """The log line of each show command that the agent ran."""
@@ -124,10 +128,15 @@ def _check_rows(client, lab, user):
     return rows, len(nodes), intent
 
 
-def _first_message(lab, rows):
-    """Return the first message to the agent, with each failed and error row as JSON with its row index."""
+def _failed_rows_text(rows):
+    """Return each failed and error row as one line of JSON with its row index."""
     failed = (json.dumps({"row": index, **row}) for index, row in enumerate(rows) if row["result"] in (FAIL, ERROR))
-    return CHECK_FIRST_MESSAGE.format(lab=lab, rows="\n".join(failed))
+    return "\n".join(failed)
+
+
+def _seconds_left(started):
+    """Return the seconds of the soft time limit that are left after the monotonic time `started`."""
+    return max(0, SOFT_TIME_LIMIT - int(time.monotonic() - started))
 
 
 class CheckLabAgainstIntent(Job):
@@ -156,6 +165,7 @@ class CheckLabAgainstIntent(Job):
         Returns:
             The result and the row counts of the report, or None if the Job failed.
         """
+        run_start = time.monotonic()
         if fail_access(self, lab, "check", owner_check=False):
             return None
         refusal = self._refusal(lab, agent)
@@ -174,7 +184,7 @@ class CheckLabAgainstIntent(Job):
         finally:
             client.close()
         if any(row["result"] in (FAIL, ERROR) for row in rows):
-            for index, text in self._explanations(lab, agent, rows, intent).items():
+            for index, text in self._explanations(lab, agent, rows, intent, run_start).items():
                 rows[index]["explanation"] = text
         check_report = report(rows, checkable_count, agent, str(self.job_result.pk), timezone.now())
         try:
@@ -201,13 +211,19 @@ class CheckLabAgainstIntent(Job):
             return ai_agent_run.SUBAGENTS_MESSAGE.format(agent=agent)
         return ai_agent_run.budget_refusal(agent, self.user)
 
-    def _explanations(self, lab, agent, rows, intent):
+    def _explanations(self, lab, agent, rows, intent, run_start):  # pylint: disable=too-many-arguments
         """Run the agent on the failed and error rows, and return its accepted explanations by row index.
 
         The Job drops a blank explanation. A run that cannot start, fails, or gives no explanation logs a warning.
+        The agent gets the seconds of the time limit that the show commands did not use.
         """
         if intent_text(intent)[1]:
             too_large = INTENT_TOO_LARGE_MESSAGE.format(lab=lab)
+            self.logger.warning(too_large)
+            return {}
+        failed_rows = _failed_rows_text(rows)
+        if len(failed_rows) > TEXT_LIMIT:
+            too_large = ROWS_TOO_LARGE_MESSAGE.format(lab=lab)
             self.logger.warning(too_large)
             return {}
         accepted, log = ai_agent_run.Accepted(), ExecLog()
@@ -221,7 +237,8 @@ class CheckLabAgainstIntent(Job):
             built = build_agent(agent, extra_tools=tools, user=self.user)
         except (AgentBuildError, ImportError, ImproperlyConfigured) as error:
             return self._no_explanation(ai_agent_run.build_failure(error))
-        run = ai_agent_run.invoke_agent(self, built, agent, _first_message(lab, rows), SOFT_TIME_LIMIT)
+        first_message = CHECK_FIRST_MESSAGE.format(lab=lab, rows=failed_rows)
+        run = ai_agent_run.invoke_agent(self, built, agent, first_message, _seconds_left(run_start))
         self._log_exec_calls(log)
         if run.reason:
             return self._no_explanation(run.reason)

@@ -359,13 +359,25 @@ class CheckLabAgainstIntentTestCase(TransactionTestCase):
         records = apps.get_model(AI_MODELS_APP, "AIUsageRecord").objects.filter(agent=self.agent)
         self.assertEqual(list(records.values_list("thread", flat=True)), [thread.pk, thread.pk])
 
-    def test_job_time_limit_text_says_900_seconds(self):
+    def test_job_time_limit_text_gives_the_seconds_that_are_left_for_the_agent(self):
         self.assertEqual((self.checker.SOFT_TIME_LIMIT, self.checker.CheckLabAgainstIntent.Meta.time_limit), (900, 960))
         self.delete_leaf1_uplink()
         timed_out = mock.Mock(**{"invoke.side_effect": SoftTimeLimitExceeded()})
+        clock = mock.Mock(**{"monotonic.side_effect": [1000.0, 1300.5]})
         with mock.patch.object(self.checker, "build_agent", return_value=timed_out):
-            job_result = self.run_job()
+            with mock.patch.object(self.checker, "time", clock):
+                job_result = self.run_job()
         self.assertIn(
-            "The agent gave no explanation: The agent did not finish in 900 seconds.",
+            "The agent gave no explanation: The agent did not finish in 600 seconds.",
             self.logs(job_result, LogLevelChoices.LOG_WARNING),
         )
+
+    def test_job_runs_no_agent_when_the_failed_rows_are_too_large(self):
+        self.delete_leaf1_uplink()
+        with mock.patch.object(self.checker, "TEXT_LIMIT", 100):
+            job_result = self.run_job()
+        self.assertJobResultStatus(job_result)
+        too_large = f"The failed rows of lab {self.lab} are too large for the agent. The report has no explanations."
+        self.assertIn(too_large, self.logs(job_result, LogLevelChoices.LOG_WARNING))
+        self.assertEqual(self.last_check()["result"], lab_check.FAIL)
+        self.chat_model_for.assert_not_called()
