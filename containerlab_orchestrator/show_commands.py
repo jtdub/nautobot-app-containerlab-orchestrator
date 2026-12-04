@@ -45,10 +45,13 @@ DENY_WORDS = ("config", "secret", "password", "key", "tech-support", "aaa", "his
 """Words that the lowercase text of an allowed command must not hold."""
 
 PROTECTED_WORDS = ("running-config", "startup-config", "tech-support", "configuration", "configure", "community")
-"""Words that no word of an allowed command may start. The CLI accepts a short form such as `show run`."""
+"""Words that no word of an allowed command may start, as with DENY_WORDS.
+
+The CLI accepts a short form of a word, such as `show run`.
+"""
 
 JSON_SUFFIX = re.compile(r" \| (json|as json)$")
-"""The JSON tail of a command, which the check of PROTECTED_WORDS ignores."""
+"""The JSON tail of a command, which the check of short forms ignores."""
 
 SETTING_TYPE_MESSAGE = "extra_show_commands: the value must map each kind to a list of commands."
 """The error for an extra_show_commands value that is not a mapping of lists of text."""
@@ -80,12 +83,12 @@ class ExecResult(NamedTuple):
 
 
 def _is_denied(command):
-    """Return True if the command holds a word of DENY_WORDS or a short form of a word of PROTECTED_WORDS."""
+    """Return True if the command holds a word of DENY_WORDS, or a short form of a word of either list."""
     text = command.lower()
     if any(word in text for word in DENY_WORDS):
         return True
     words = JSON_SUFFIX.sub("", text).split()[1:]
-    return any(protected.startswith(word) for word in words for protected in PROTECTED_WORDS)
+    return any(refused.startswith(word) for word in words for refused in (*PROTECTED_WORDS, *DENY_WORDS))
 
 
 def _extra_commands():

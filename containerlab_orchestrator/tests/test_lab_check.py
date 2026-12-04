@@ -54,7 +54,7 @@ def check_row(result, node="leaf1", check="interface"):
     return {"node": node, "check": check, "subject": "Ethernet1", "result": result, "reason": ""}
 
 
-class SkipReasonTestCase(SimpleTestCase):
+class SkipReasonTestCase(TestCase):
     """Test the reason that a node is not checkable."""
 
     def test_skip_reason_follows_the_order_stub_no_device_kind_not_running(self):
@@ -133,7 +133,7 @@ class NosNameTestCase(SimpleTestCase):
                 self.assertEqual(nos_name(kind, container_name), expected)
 
 
-class LabResultTestCase(SimpleTestCase):
+class LabResultTestCase(TestCase):
     """Test the result of the whole lab and the stored report."""
 
     def test_lab_result_is_fail_incomplete_or_pass(self):
@@ -498,3 +498,22 @@ class LastCheckPanelTestCase(TestCase):
         self.assertNotIn("<b>", card)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", card)
         self.assertIn(f'href="{reverse("extras:jobresult", kwargs={"pk": job_result_id})}"', card)
+
+    def test_lab_page_shows_the_empty_text_for_a_bad_stored_report(self):
+        for check in (
+            {"checked_at": None, "checks": ["x"], "job_result_id": ""},
+            {
+                "result": "pass",
+                "checked_at": "2026-13-45T00:00:00+00:00",
+                "job_result_id": str(uuid.uuid4()),
+                "checks": [],
+            },
+            {"result": "pass", "job_result_id": str(uuid.uuid4()), "checks": ["x"]},
+            {"result": "pass", "job_result_id": "", "checks": []},
+            ["not", "a", "dict"],
+        ):
+            with self.subTest(check=check):
+                Lab.objects.filter(pk=self.lab_a.pk).update(last_check=check)
+                response = self.get_lab_a_page()
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(NO_CHECK_TEXT, self.get_last_check_card())

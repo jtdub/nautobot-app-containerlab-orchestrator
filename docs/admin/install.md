@@ -159,6 +159,8 @@ These rules apply to the `extra_show_commands` setting:
   refuses `show qos profile`, because `profile` holds `file`.
 - A command must not hold a word that is a short form of `running-config`, `startup-config`, `tech-support`,
   `configuration`, `configure`, or `community`. For example, the app refuses `show run` and `show tech`.
+- A command must not hold a word that is a short form of a word that the command must not hold, such as `history`
+  or `aaa`. For example, the app refuses `show hist` and `show aa`. It also refuses a one-letter word such as `a`.
 - The app removes the spaces at the start and at the end of each command.
 - A bad value stops the tools with an error that names the bad kind or the bad command.
 
