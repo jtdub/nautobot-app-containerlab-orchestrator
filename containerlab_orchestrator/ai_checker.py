@@ -107,7 +107,10 @@ def _outputs(client, lab, node):
 
 
 def _check_rows(client, lab, user):
-    """Run the show commands of each checkable node. Return the rows in node order, the checkable count, and the intent.
+    """Run the show commands of each checkable node, and return the rows, the checkable count, and the intent.
+
+    Returns:
+        The rows in node order, the count of checkable nodes, and the intent.
 
     Raises:
         ValidationError: If the container list cannot be read, or the lab has more checkable nodes than the limit.
