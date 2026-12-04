@@ -30,7 +30,8 @@ OSPF_FULL = "full"
 OSPF_TWO_WAY = ("2way", "2ways", "twoway")
 """The spellings of the OSPF 2-Way state, in lowercase with no dash and no space."""
 
-DR_ROLES = ("dr", "bdr")
+DR_OTHER = "drother"
+"""The OSPF role of a neighbor that is not the DR and not the BDR, in lowercase."""
 
 
 def _texts(*values):
@@ -158,9 +159,12 @@ def _bgp_row(row, peer, state, admin_down):
 
 
 def _ospf_row(row, neighbor_id, interface, state, role):
-    """Return the row of one OSPF neighbor: pass when Full, or 2-Way with a neighbor that is not DR or BDR."""
+    """Return the row of one OSPF neighbor: pass when Full, or 2-Way with a DROTHER role, else fail.
+
+    A role of None or of any other value needs Full.
+    """
     normal_state = state.lower().replace("-", "").replace(" ", "")
-    if normal_state == OSPF_FULL or (normal_state in OSPF_TWO_WAY and role.lower() not in DR_ROLES):
+    if normal_state == OSPF_FULL or (normal_state in OSPF_TWO_WAY and (role or "").lower() == DR_OTHER):
         return row(neighbor_id, PASS, "")
     return row(neighbor_id, FAIL, OSPF_STATE_MESSAGE.format(id=neighbor_id, interface=interface, state=state))
 

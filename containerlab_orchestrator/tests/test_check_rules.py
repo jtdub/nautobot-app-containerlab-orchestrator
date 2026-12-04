@@ -1,6 +1,7 @@
 """Tests for the rule table of a lab check and the ceos output parsers."""
 
 import json
+from functools import partial
 from pathlib import Path
 
 from nautobot.apps.testing import TestCase
@@ -211,6 +212,19 @@ class SessionRulesTestCase(TestCase):
     def test_ospf_two_way_between_drothers_passes(self):
         found = outputs(ospf=ospf([ospf_entry("10.0.0.4", "2Ways", "DROTHER")]))
         self.assertEqual(rows_of(intent(), found), [("ospf", "10.0.0.4", "pass", "")])
+
+    def test_ospf_two_way_fails_for_a_role_that_is_not_drother(self):
+        for role in ("P2P", ""):
+            with self.subTest(role=role):
+                found = outputs(ospf=ospf([ospf_entry("10.0.0.5", "2Ways", role)]))
+                self.assertEqual(
+                    rows_of(intent(), found),
+                    [("ospf", "10.0.0.5", "fail", "OSPF neighbor 10.0.0.5 on Ethernet49 is 2Ways.")],
+                )
+
+    def test_ospf_two_way_fails_for_no_role(self):
+        row = partial(check_rules._row, {"node": "leaf1", "check": "ospf", "command": OSPF, "return_code": 0})
+        self.assertEqual(check_rules._ospf_row(row, "10.0.0.6", "ethernet-1/1", "two-way", None)["result"], "fail")
 
     def test_node_with_no_bgp_and_no_ospf_session_gets_no_session_row(self):
         self.assertEqual(rows_of(intent(), outputs()), [])
