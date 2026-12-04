@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from unittest import mock
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.test import SimpleTestCase, override_settings
+from django.test import override_settings
 from django.urls import reverse
 from nautobot.apps.testing import TestCase
 from nautobot.circuits.models import Circuit, CircuitTermination, CircuitType, Provider
@@ -20,6 +20,7 @@ from containerlab_orchestrator.lab_check import (
     CHECK_CHANGED_MESSAGE,
     CHECK_LAB_DELETED_MESSAGE,
     FAIL,
+    HIDDEN_DEVICE_MESSAGE,
     INCOMPLETE,
     NO_COMMANDS_MESSAGE,
     NO_DEVICE_MESSAGE,
@@ -54,11 +55,11 @@ def check_row(result, node="leaf1", check="interface"):
     return {"node": node, "check": check, "subject": "Ethernet1", "result": result, "reason": ""}
 
 
-class SkipReasonTestCase(SimpleTestCase):
+class SkipReasonTestCase(TestCase):
     """Test the reason that a node is not checkable."""
 
-    def test_skip_reason_follows_the_order_stub_no_device_kind_not_running(self):
-        device_id = uuid.uuid4()
+    def test_skip_reason_follows_the_order_stub_no_device_hidden_kind_not_running(self):
+        device_id, hidden_id = uuid.uuid4(), uuid.uuid4()
         cases = {
             "stub of a kind with no wrapper, not running": (
                 LabNode(node_name="wan1", is_stub=True, kind="linux"),
@@ -67,6 +68,10 @@ class SkipReasonTestCase(SimpleTestCase):
             "no device, kind with no wrapper, not running": (
                 LabNode(node_name="leaf1", kind="linux"),
                 NO_DEVICE_MESSAGE.format(node="leaf1"),
+            ),
+            "device that the user cannot view, kind with no wrapper, not running": (
+                LabNode(node_name="host9", device_id=hidden_id, kind="linux"),
+                HIDDEN_DEVICE_MESSAGE.format(node="host9"),
             ),
             "kind with no wrapper, not running": (
                 LabNode(node_name="host1", device_id=device_id, kind="linux"),
@@ -81,11 +86,11 @@ class SkipReasonTestCase(SimpleTestCase):
         }
         for case, (node, expected) in cases.items():
             with self.subTest(case=case):
-                self.assertEqual(skip_reason(node, {"leaf1", "wan1", "host1"}), expected)
+                self.assertEqual(skip_reason(node, {"leaf1", "wan1", "host1"}, {device_id}), expected)
 
 
-class LiveStateTestCase(SimpleTestCase):
-    """Test the read of the live containers and the node limit. SimpleTestCase refuses each database query."""
+class LiveStateTestCase(TestCase):
+    """Test the read of the live containers and the node limit."""
 
     def test_live_states_reads_the_containers_and_writes_nothing(self):
         client, lab = mock.Mock(), Lab(name="check-lab")
@@ -95,10 +100,13 @@ class LiveStateTestCase(SimpleTestCase):
             {"state": "running"},
             "not a container",
         ]
-        with mock.patch(
-            "containerlab_orchestrator.lab_check.read_containers",
-            return_value=InspectRead(containers, Found.LISTED, []),
-        ) as read:
+        with (
+            mock.patch(
+                "containerlab_orchestrator.lab_check.read_containers",
+                return_value=InspectRead(containers, Found.LISTED, []),
+            ) as read,
+            self.assertNumQueries(0),
+        ):
             states = live_states(client, lab)
 
         read.assert_called_once_with(client, lab)
@@ -117,12 +125,15 @@ class LiveStateTestCase(SimpleTestCase):
                         check_node_limit(lab, 1)
 
 
-class NosNameTestCase(SimpleTestCase):
+class NosNameTestCase(TestCase):
     """Test the name of an interface on the node."""
 
-    def test_nos_name_maps_ceos_and_srlinux_names_and_keeps_each_other_name(self):
+    def test_nos_name_maps_ceos_breakout_and_srlinux_names_and_keeps_each_other_name(self):
         cases = (
             ("ceos", "eth3", "Ethernet3"),
+            ("ceos", "eth1_1", "Ethernet1/1"),
+            ("ceos", "eth12_4", "Ethernet12/4"),
+            ("ceos", "eth1_", "eth1_"),
             ("Ceos", "Ethernet1", "Ethernet1"),
             ("srl", "e1-2", "ethernet-1/2"),
             ("nokia_srlinux", "e1-1-1", "e1-1-1"),
@@ -133,7 +144,7 @@ class NosNameTestCase(SimpleTestCase):
                 self.assertEqual(nos_name(kind, container_name), expected)
 
 
-class LabResultTestCase(SimpleTestCase):
+class LabResultTestCase(TestCase):
     """Test the result of the whole lab and the stored report."""
 
     def test_lab_result_is_fail_incomplete_or_pass(self):
@@ -223,7 +234,7 @@ class WriteCheckReportTestCase(TestCase):
         ):
             LabNode.objects.create(lab=self.lab, node_name=name, kind=kind, image="ceos:4.37.0F", **extra)
 
-        nodes, rows = checkable_nodes(self.lab, {"leaf1", "host1", "stub-wan1", "spine1"})
+        nodes, rows = checkable_nodes(self.lab, None, {"leaf1", "host1", "stub-wan1", "spine1"})
 
         self.assertEqual([node.node_name for node in nodes], ["leaf1"])
         self.assertEqual(
@@ -246,6 +257,22 @@ class WriteCheckReportTestCase(TestCase):
                 "command": "",
                 "return_code": None,
             },
+        )
+
+    def test_checkable_nodes_skips_a_node_whose_device_the_user_cannot_view(self):
+        devices = create_lab_devices()
+        for name in ("leaf1", "leaf2"):
+            LabNode.objects.create(
+                lab=self.lab, node_name=name, kind="ceos", image="ceos:4.37.0F", device=devices[name]
+            )
+        self.add_permissions("dcim.view_device", constraints={"name": "leaf1"})
+
+        nodes, rows = checkable_nodes(self.lab, self.user, {"leaf1", "leaf2"})
+
+        self.assertEqual([node.node_name for node in nodes], ["leaf1"])
+        self.assertEqual(
+            [(row["node"], row["result"], row["reason"], row["command"]) for row in rows],
+            [("leaf2", SKIPPED, HIDDEN_DEVICE_MESSAGE.format(node="leaf2"), "")],
         )
 
     def test_lab_save_keeps_last_check(self):
@@ -356,11 +383,43 @@ class LabIntentTestCase(TopologyTestCase):
         intent = lab_intent(self.lab, self.user, self.RUNNING)
 
         self.assertEqual(self.interfaces(intent, "arista2")["Ethernet9"]["peer"], {"hidden": True})
+        self.assertEqual(list(intent), ["arista1", "arista2"])
+        for name in ("GigabitEthernet0/2", "GigabitEthernet0/10"):
+            with self.subTest(interface=name):
+                self.assertEqual(self.interfaces(intent, "arista1")[name]["peer"], {"hidden": True})
+        for hidden_name in ("nokia1", "host1", "ethernet-1/1"):
+            self.assertNotIn(hidden_name, json.dumps(intent))
         self.assertNotIn("wan2", json.dumps(intent))
         self.assertNotIn("Uplink-secret", json.dumps(intent))
         self.assertEqual(
             self.interfaces(lab_intent(self.lab, None, self.RUNNING), "arista2")["Ethernet9"]["peer"],
             {"stub": True, "device": "wan2", "interface": "Uplink-secret"},
+        )
+
+    def test_lab_intent_leaves_out_a_hidden_peer_interface_with_a_host_variable_marker(self):
+        self.add_permissions("dcim.view_device", constraints={"name__in": ["arista1", "arista2", "wan1"]})
+        InterfaceMapping.objects.create(
+            node_mapping=self.arista_mapping, physical_name="Ethernet9", container_name="eth${X}"
+        )
+
+        intent = lab_intent(self.lab, self.user, self.RUNNING)
+
+        self.assertNotIn("Ethernet9", self.interfaces(intent, "arista2"))
+        self.assertEqual(self.interfaces(intent, "arista2")["GigabitEthernet0/1"]["peer"]["device"], "wan1")
+
+    def test_lab_intent_has_each_node_that_checkable_nodes_gives_for_a_restricted_user(self):
+        self.add_permissions("dcim.view_device", constraints={"name__in": ["arista1", "arista2", "wan1"]})
+
+        nodes, rows = checkable_nodes(self.lab, self.user, self.RUNNING)
+        intent = lab_intent(self.lab, self.user, self.RUNNING)
+
+        self.assertEqual([node.node_name for node in nodes], list(intent))
+        self.assertEqual(
+            {row["node"]: row["reason"] for row in rows if row["node"] in ("nokia1", "host1")},
+            {
+                "nokia1": HIDDEN_DEVICE_MESSAGE.format(node="nokia1"),
+                "host1": HIDDEN_DEVICE_MESSAGE.format(node="host1"),
+            },
         )
 
     def test_lab_intent_leaves_out_mgmt_only_breakout_and_non_interface_cables(self):
@@ -510,3 +569,22 @@ class LastCheckPanelTestCase(TestCase):
         self.assertNotIn("<b>", card)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", card)
         self.assertIn(f'href="{reverse("extras:jobresult", kwargs={"pk": job_result_id})}"', card)
+
+    def test_lab_page_shows_the_empty_text_for_a_bad_stored_report(self):
+        for check in (
+            {"checked_at": None, "checks": ["x"], "job_result_id": ""},
+            {
+                "result": "pass",
+                "checked_at": "2026-13-45T00:00:00+00:00",
+                "job_result_id": str(uuid.uuid4()),
+                "checks": [],
+            },
+            {"result": "pass", "job_result_id": str(uuid.uuid4()), "checks": ["x"]},
+            {"result": "pass", "job_result_id": "", "checks": []},
+            ["not", "a", "dict"],
+        ):
+            with self.subTest(check=check):
+                Lab.objects.filter(pk=self.lab_a.pk).update(last_check=check)
+                response = self.get_lab_a_page()
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(NO_CHECK_TEXT, self.get_last_check_card())

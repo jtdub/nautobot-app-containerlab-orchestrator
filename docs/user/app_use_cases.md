@@ -1285,21 +1285,22 @@ A node that the job cannot check gets one `skipped` row, with one of these reaso
 |---|---|
 | `Node <node> has kind <kind>, which has no allowed show commands.` | The node is a stub node, or its kind has no allowed show commands. |
 | `Node <node> has no device in Nautobot.` | The device of the node was deleted. |
+| `You cannot view the device of node <node>.` | The user of the job cannot view the device of the node. The job runs no show command on it. |
 | `Node <node> does not run on the host.` | The container of the node does not run now. |
 
 The panel shows all stored text as plain text. The labs REST API returns the report in the read-only field
-`last_check`.
+`last_check`, also in the list of labs. The report can be large in a lab with many nodes.
 
 #### When the report is cleared
 
-A report shows the lab as it was at the time of the check. These jobs clear the report, so the panel never shows a
-report of old containers:
+A report shows the lab as it was at the time of the check. These jobs clear the report:
 
 - Deploy Lab and Redeploy Lab, when they succeed and when they fail.
 - Destroy Lab, when it succeeds and when it fails.
 - Inspect Lab and Sync Labs, when they set a status other than Deployed.
 
-An edit of the lab does not change the report.
+Inspect Lab, Sync Labs, and Build Lab Topology keep the report when the lab stays Deployed. An edit of the lab does
+not change the report.
 
 ### Startup configs
 

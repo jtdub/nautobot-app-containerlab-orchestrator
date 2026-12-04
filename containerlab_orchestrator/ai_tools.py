@@ -19,7 +19,7 @@ from containerlab_orchestrator.clab_client import ClabApiClient, ClabApiError
 from containerlab_orchestrator.constants import TEXT_LIMIT
 from containerlab_orchestrator.lab_check import NO_COMMANDS_MESSAGE, NO_NODE_MESSAGE, NOT_DEPLOYED_MESSAGE
 from containerlab_orchestrator.mapper import unmapped_devices
-from containerlab_orchestrator.models import ContainerlabHost, Lab
+from containerlab_orchestrator.models import ContainerlabHost, Lab, LabNode
 from containerlab_orchestrator.selection import select_devices, validate_device_filter
 from containerlab_orchestrator.show_commands import WRAPPERS, allowed_commands, exec_command_line, exec_result
 from containerlab_orchestrator.subnets import NO_FREE_SUBNET_MESSAGE, free_mgmt_subnet, subnet_pool
@@ -228,7 +228,7 @@ def _show_command_node(lab_id, node, user):
         return None, None, NO_LAB_MESSAGE
     if lab.status.name != LabStatusChoices.DEPLOYED:
         return lab, None, NOT_DEPLOYED_MESSAGE.format(lab=lab.name, status=lab.status.name)
-    lab_node = lab.lab_nodes.filter(node_name=node).first()
+    lab_node = LabNode.objects.restrict(user, "view").filter(lab=lab, node_name=node).first()
     if lab_node is None:
         return lab, None, NO_NODE_MESSAGE.format(lab=lab.name, node=node)
     if lab_node.is_stub or lab_node.kind.lower() not in WRAPPERS:
@@ -237,7 +237,7 @@ def _show_command_node(lab_id, node, user):
 
 
 def _command_refusal(lab_node, command):
-    """Return the refusal text for a stripped command off the allow list of the node kind, or an empty text."""
+    """Return the refusal text when the stripped command is not on the allow list of the node kind, else an empty text."""
     try:
         commands = allowed_commands(lab_node.kind)
     except ImproperlyConfigured as error:
@@ -249,7 +249,7 @@ def _command_refusal(lab_node, command):
 
 @register_ai_tool(writable=False, takes_user=True)
 def clab_run_show_command(lab_id: str, node: str, command: str, *, user) -> str:
-    """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node."""
+    """Run one allowed show command on one node of a Deployed lab, and return the output. Send the lab ID from clab_list_labs, the node name, and the exact command. A refused command gives the allowed commands for the node. After a host error, run clab_get_lab_inspect to see the state of the node."""
     lab, lab_node, refusal = _show_command_node(lab_id, node, user)
     if refusal:
         return refusal
@@ -263,7 +263,9 @@ def clab_run_show_command(lab_id: str, node: str, command: str, *, user) -> str:
             client.exec(lab.name, lab_node.node_name, exec_command_line(lab_node.kind, command)), lab_node.node_name
         )
     except ClabApiError as error:
-        return HOST_TIMEOUT_MESSAGE.format(host=lab.host.name) if error.timed_out else error.message
+        if error.timed_out and not error.connection_closed:
+            return HOST_TIMEOUT_MESSAGE.format(host=lab.host.name)
+        return error.message
     except ValueError as error:
         return str(error)
     finally:

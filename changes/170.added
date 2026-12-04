@@ -1,0 +1,1 @@
+Added the max_check_nodes setting, which limits the number of nodes that one lab check runs show commands on.
