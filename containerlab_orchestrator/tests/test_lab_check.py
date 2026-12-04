@@ -244,3 +244,17 @@ class LastCheckPanelTestCase(TestCase):
         self.assertNotIn("<b>", card)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", card)
         self.assertIn(f'href="{reverse("extras:jobresult", kwargs={"pk": job_result_id})}"', card)
+
+    def test_lab_page_shows_the_empty_text_for_a_bad_stored_report(self):
+        for check in (
+            {"checked_at": None, "checks": ["x"], "job_result_id": ""},
+            {"result": "pass", "checked_at": "2026-13-45T00:00:00+00:00", "job_result_id": str(uuid.uuid4()), "checks": []},
+            {"result": "pass", "job_result_id": str(uuid.uuid4()), "checks": ["x"]},
+            {"result": "pass", "job_result_id": "", "checks": []},
+            ["not", "a", "dict"],
+        ):
+            with self.subTest(check=check):
+                Lab.objects.filter(pk=self.lab_a.pk).update(last_check=check)
+                response = self.get_lab_a_page()
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(NO_CHECK_TEXT, self.get_last_check_card())
