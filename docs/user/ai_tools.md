@@ -119,7 +119,7 @@ The `extra_show_commands` setting adds exact commands to the list of a kind. [In
 Configure](../admin/install.md) gives the rules of the setting.
 
 The match is exact. Send the command as the list shows it, with the same case and one space between the words. The
-tool removes the spaces, tabs, and line breaks at the start and at the end only.
+tool removes the white space at the start and at the end only.
 
 ## Job tools
 
@@ -190,8 +190,8 @@ lab.
 A Job tool needs the `run` permission on `extras | job` for the Job. If a person disables the Job, the tool refuses. The lab Job then
 checks the access to the lab, the same as when you run the Job yourself.
 
-`clab_run_show_command` needs the view permission on the lab only. It does not need a permission on the host or on
-the devices of the lab.
+`clab_run_show_command` needs the view permission on the lab and on the lab node. It does not need a permission on
+the host or on the devices of the lab. If a user has the view permission on the lab only, the tool refuses each node.
 
 `clab_list_host_images` and `clab_run_show_command` call the clab-api-server of the host from the process that runs
 the agent. This process can be a web server, not only a worker. It needs access to the URL of the host.
@@ -225,12 +225,12 @@ the agent. This process can be a web server, not only a worker. It needs access 
 - `node` is the node name in the lab, for example `leaf1`. `command` is one command of the allow list of the node
   kind.
 - `clab_run_show_command` returns `lab`, `node`, `command`, `return_code`, `stdout`, `stderr`, `stdout_truncated`,
-  and `stderr_truncated`. It returns 20000 characters of `stdout` and of `stderr` at most. Then the flag of that
-  text is `true`.
+  and `stderr_truncated`. If `stdout` or `stderr` has more than 20000 characters, the tool returns the first 20000
+  characters, and the flag of that text is `true`.
 - A return code that is not 0 is also a result. The tool returns it with the stdout and the stderr of the node.
 - `clab_run_show_command` refuses these with no host call:
     - A lab that is not Deployed: `Lab <lab> is <status>. Show commands run only on a Deployed lab.`
-    - A node that the lab does not have: `Lab <lab> has no node <node>.`
+    - A node that the lab does not have, or that you cannot view: `Lab <lab> has no node <node>.`
     - A stub node, or a node of a kind with no CLI wrapper:
       `Node <node> has kind <kind>, which has no allowed show commands.`
     - A command that is not on the allow list:
@@ -238,7 +238,9 @@ the agent. This process can be a web server, not only a worker. It needs access 
     - An `extra_show_commands` setting that is not valid. The tool returns the error of the setting.
 - If the host gives no usable result, `clab_run_show_command` returns
   `Node <node> gave no usable exec result. Its kind may not support exec, or the exec failed on the host.` For a
-  timeout or another host error, it returns the same text as `clab_list_host_images`. The timeouts are also the same.
+  timeout, it returns `Host <host> did not answer in 30 seconds.` If the connection closes before a response, or for
+  another host error, it returns the error message of the host call. The timeouts are the same as for
+  `clab_list_host_images`.
 
 ## Plan a lab from a request
 
